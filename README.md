@@ -99,15 +99,24 @@ Input [B, T, D] ──→ IndexBranch ──→ TopKSelector ──→ SparseAtt
 
 ## Performance
 
-Benchmarked on RTX 5060 Ti, Burn 0.21 vs PyTorch 2.13. Attention kernel is
-**1.2–8.2× faster** across all configs. Dense attention: **1.1–1.5× faster**.
+Benchmarked on RTX 5060 Ti, Burn 0.21 vs PyTorch 2.13.
 
-| Config | Burn CUDA | PyTorch CUDA | Attention speedup |
-|--------|-----------|--------------|-------------------|
-| small (d=128, seq=256) | 361 µs | 431 µs | 1.26× |
-| large (d=512, seq=256, kv=4096) | 1,508 µs | 1,897 µs | 1.26× |
-| xl (d=768, seq=512, kv=8192) | 26,028 µs | 29,772 µs | 1.14× |
-| decode (d=512, seq=1, kv=64K) | 159 µs | 1,303 µs | **8.2×** |
+**Attention kernel** (gather + matmul + softmax + output) is **1.2–8.2× faster**
+across all 21 tested configs. Dense attention: **1.1–1.5× faster**.
+
+**Full sparse forward** (index branch + topk + attention) is faster for small
+configs and large-scale prefill, but on par or slightly slower for medium
+configs where the index branch overhead dominates. This gap comes from Burn's
+cubecl matmul vs PyTorch's cuBLAS for small matrix sizes (see `CUBLAS_PLAN.md`).
+For long contexts (>32K) the attention kernel dominates and burn-msa wins
+decisively.
+
+| Config | Burn CUDA | PyTorch CUDA | Attention speedup | Full sparse |
+|--------|-----------|--------------|-------------------|-------------|
+| small (d=128, seq=256) | 361 µs | 431 µs | 1.26× | 1.19× |
+| large (d=512, seq=256, kv=4096) | 1,508 µs | 1,897 µs | 1.26× | 0.70× |
+| xl (d=768, seq=512, kv=8192) | 26,028 µs | 29,772 µs | 1.14× | 0.92× |
+| decode (d=512, seq=1, kv=64K) | 159 µs | 1,303 µs | **8.2×** | 0.57× |
 
 ## Training with KL alignment
 
