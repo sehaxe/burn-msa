@@ -1,6 +1,6 @@
 [package]
 name = "burn-msa"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0"
 description = "MiniMax Sparse Attention (MSA) — block-sparse attention with per-GQA-group top-k block selection for Burn"
