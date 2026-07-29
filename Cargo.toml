@@ -5,7 +5,6 @@ edition = "2021"
 license = "AGPL-3.0"
 description = "MiniMax Sparse Attention (MSA) — block-sparse attention with per-GQA-group top-k block selection for Burn"
 keywords = ["burn", "attention", "sparse", "gqa", "transformer"]
-categories = ["science::neural-network"]
 repository = "https://github.com/sehaxe/burn-msa"
 homepage = "https://github.com/sehaxe/burn-msa"
 documentation = "https://docs.rs/burn-msa"
