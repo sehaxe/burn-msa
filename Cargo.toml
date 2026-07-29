@@ -1,0 +1,36 @@
+[package]
+name = "burn-msa"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+description = "MiniMax Sparse Attention (MSA) — block-sparse attention with per-GQA-group top-k block selection for Burn"
+keywords = ["burn", "msa", "sparse-attention", "gqa", "long-context", "transformer"]
+categories = ["science::neural-network"]
+repository = "https://github.com/sehaxe/burn-msa"
+homepage = "https://github.com/sehaxe/burn-msa"
+documentation = "https://docs.rs/burn-msa"
+readme = "README.md"
+
+[features]
+default = ["std"]
+std = ["burn/std", "burn-tensor/std"]
+cuda = ["dep:burn-cuda"]
+cubecl = ["dep:cubecl"]
+serde = ["dep:serde"]
+
+[dependencies]
+burn = { version = "0.21", default-features = false }
+burn-nn = "0.21"
+burn-tensor = "0.21"
+burn-cuda = { version = "0.21", optional = true, default-features = false }
+cubecl = { version = "0.10", optional = true, default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+burn-ndarray = { version = "0.21", features = ["blas-openblas"] }
+burn = { version = "0.21", features = ["ndarray"] }
+burn-cuda = { version = "0.21", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
