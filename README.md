@@ -107,7 +107,7 @@ across all 21 tested configs. Dense attention: **1.1–1.5× faster**.
 **Full sparse forward** (index branch + topk + attention) is faster for small
 configs and large-scale prefill, but on par or slightly slower for medium
 configs where the index branch overhead dominates. This gap comes from Burn's
-cubecl matmul vs PyTorch's cuBLAS for small matrix sizes (see `CUBLAS_PLAN.md`).
+cubecl matmul vs PyTorch's cuBLAS for small matrix sizes.
 For long contexts (>32K) the attention kernel dominates and burn-msa wins
 decisively.
 
