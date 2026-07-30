@@ -35,13 +35,13 @@ impl MsaConfig {
     pub fn max_attended_tokens(&self) -> usize { self.topk * self.block_size }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.n_heads_q == 0 || self.n_heads_q % self.n_heads_kv != 0 {
+        if self.n_heads_q == 0 || !self.n_heads_q.is_multiple_of(self.n_heads_kv) {
             return Err(format!("n_heads_q ({}) must be divisible by n_heads_kv ({})", self.n_heads_q, self.n_heads_kv));
         }
         if self.d_model == 0 || self.d_head == 0 || self.d_idx == 0 || self.block_size == 0 || self.topk == 0 {
             return Err("all dimensions must be > 0".into());
         }
-        if self.d_model % self.d_head != 0 {
+        if !self.d_model.is_multiple_of(self.d_head) {
             return Err(format!("d_model ({}) must be divisible by d_head ({})", self.d_model, self.d_head));
         }
         Ok(())

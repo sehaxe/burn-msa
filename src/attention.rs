@@ -136,6 +136,7 @@ fn causal_mask_4d<B: Backend>(scores: Tensor<B, 4>, seq_q: usize, seq_kv: usize,
 /// - block_indices: [batch, n_heads_kv, seq_q, topk]
 ///
 /// Returns (output [batch, n_heads_q, seq_q, d_head], block_attn [batch, n_heads_kv, seq_q, topk]).
+#[allow(clippy::too_many_arguments)]
 pub fn sparse_attn_batched_gqa<B: Backend>(
     q: Tensor<B, 4>,
     k: Tensor<B, 4>,
