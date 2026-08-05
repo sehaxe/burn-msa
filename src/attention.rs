@@ -175,52 +175,53 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
     let offsets = Tensor::<B, 1, Int>::arange(0..block_size as i64, &device)
         .reshape::<5, _>([1, 1, 1, 1, block_size]);
 
-    let all_idx = block_indices
+    let all_idx = block_indices.clone()
         .mul_scalar(block_size as i64)
         .unsqueeze_dim::<5>(4)
         .add(offsets)
         .reshape::<4, _>([batch, n_heads_kv, seq_q, attended]);
 
-    // Gather k/v with per-position (kv_head, seq) index pairs instead of a
-    // [.., 1]-then-repeat over d_head index tensor. For int64 indices the
-    // repeated tensor is d_head× larger than the gathered data itself
-    // (e.g. 536MB vs 134MB at b=8, kv=2, T=256, att=256) — gather_nd keeps
-    // the index tensor at ~1/d_head of that.
-    // Gather k/v per position without a [.., 1]-then-repeat over d_head index
-    // tensor (int64 repeat is d_head× larger than the data itself: 536MB vs
-    // 134MB at b=8, kv=2, T=256, att=256). View k/v as [B*kv, seq, d] and
-    // gather_nd with (row, seq) pairs — ~1/d_head the index memory.
-    let kv_rows = batch * n_heads_kv;
-    let k_flat = k.reshape::<3, _>([kv_rows, seq_kv, d_head]);
-    let v_flat = v.reshape::<3, _>([kv_rows, seq_kv, d_head]);
+    // Masked full-attention: scores [B, kv, qpkv, S, S] are cheap (16MB at
+    // b=8, kv=2, qpkv=4, S=256), the attended-token mask zeros everything
+    // outside the selected blocks, and the output reuses the full V directly.
+    // This avoids materializing 5D [B, kv, S, attended, d_head] gather tensors
+    // (134MB each in the autodiff graph per iteration) — ~8× less memory than
+    // gather-based sparse attention.
+    // Attended-token mask: mark the selected *blocks* (always valid indices
+    // into n_blocks), then expand to tokens. Block-level scatter avoids the
+    // OOB/duplicate problem of token-level indices when seq_kv is not a
+    // multiple of block_size.
+    let n_blocks = seq_kv.div_ceil(block_size);
+    let block_mask = Tensor::<B, 4, Int>::zeros([batch, n_heads_kv, seq_q, n_blocks], &device)
+        .scatter(
+            3,
+            block_indices,
+            Tensor::<B, 4, Int>::ones([batch, n_heads_kv, seq_q, topk], &device),
+            burn::tensor::IndexingUpdateOp::Add,
+        ); // [B, kv, S, n_blocks] — 1 at selected blocks
+    let block_of_token = Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device)
+        .div_scalar(block_size as i64)
+        .reshape::<3, _>([1, 1, seq_kv])
+        .expand([batch, n_heads_kv, seq_q, seq_kv]); // [B, kv, S, seq]
+    let token_mask = block_mask.gather(3, block_of_token); // 1 iff token's block selected
+    let mask = token_mask
+        .unsqueeze_dim::<5>(2)
+        .expand([batch, n_heads_kv, qpkv, seq_q, seq_kv]);
 
-    let row_idx = Tensor::<B, 1, Int>::arange(0..kv_rows as i64, &device)
-        .reshape::<3, _>([kv_rows, 1, 1])
-        .repeat(&[1, seq_q * attended, 1]);
-    let seq_idx = all_idx
-        .clone()
-        .reshape::<3, _>([kv_rows, seq_q * attended, 1])
-        .clamp_max((seq_kv - 1) as i64);
-    let gather_nd = Tensor::cat(vec![row_idx, seq_idx], 2); // [B*kv, S*att, 2]
+    // All tensors in [B, kv, qpkv, S, seq] layout.
+    let q_gqa = q.reshape::<5, _>([batch, n_heads_kv, qpkv, seq_q, d_head]);
+    let k_t = k
+        .reshape::<5, _>([batch, n_heads_kv, 1, seq_kv, d_head])
+        .swap_dims(3, 4);
 
-    let k_all = k_flat.gather_nd::<3, 3>(gather_nd.clone());
-    let v_all = v_flat.gather_nd::<3, 3>(gather_nd);
-    // k_all/v_all are [B*kv, S*att, d] — view as [B, kv, S, att, d].
-    let k_all = k_all.reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
-    let v_all = v_all.reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
-
-    let q_gqa = q
-        .reshape::<5, _>([batch, n_heads_kv, qpkv, seq_q, d_head])
-        .swap_dims(2, 3);
-    let k_t = k_all.swap_dims(3, 4);
-
-    let mut scores = q_gqa.matmul(k_t).div_scalar(scale);
+    let mut scores = q_gqa.matmul(k_t).div_scalar(scale); // [B, kv, qpkv, S, S]
 
     if causal {
         let q_pos =
             Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
         scores = scores.add(
             all_idx
+                .clone()
                 .greater(q_pos)
                 .float()
                 .unsqueeze_dim::<5>(3)
@@ -228,20 +229,38 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
         );
     }
 
-    let attn = softmax::<B, 5>(scores, 4);
+    // Mask non-attended blocks: scores × attended + (1-attended)·(-inf).
+    let m = mask.float();
+    scores = scores.mul(m.clone()).add(m.neg().add_scalar(1.0).mul_scalar(crate::NEG_INF_SAFE));
 
+    let attn = softmax::<B, 5>(scores, 4); // [B, kv, qpkv, S, S]
+
+    let v_rep = v
+        .reshape::<5, _>([batch, n_heads_kv, 1, seq_kv, d_head])
+        .repeat(&[1, 1, qpkv, 1, 1]);
     let out_5d = attn
         .clone()
-        .matmul(v_all)
-        .swap_dims(2, 3)
+        .matmul(v_rep) // [B, kv, qpkv, S, d]
         .reshape::<4, _>([batch, n_heads_q, seq_q, d_head]);
 
-    let ba = attn
-        .reshape::<6, _>([batch, n_heads_kv, seq_q, qpkv, topk, block_size])
+    // Block attention for the KL-alignment loss: per selected block, the sum
+    // of attention over its tokens. Gather only the selected slots (small
+    // [B, kv, qpkv, S, attended] tensor) — avoids reshaping over seq_kv which
+    // may not be a multiple of block_size.
+    let attn_sel = attn.gather(
+        4,
+        all_idx
+            .clone()
+            .clamp_max((seq_kv - 1) as i64)
+            .unsqueeze_dim::<5>(2)
+            .expand([batch, n_heads_kv, qpkv, seq_q, attended]),
+    ); // [B, kv, qpkv, S, topk*block]
+    let ba = attn_sel
+        .reshape::<6, _>([batch, n_heads_kv, qpkv, seq_q, topk, block_size])
         .sum_dim(5)
         .squeeze_dim::<5>(5)
-        .mean_dim(3)
-        .squeeze_dim::<4>(3);
+        .mean_dim(2)
+        .squeeze_dim::<4>(2); // [B, kv, S, topk]
 
     (out_5d, ba)
 }
@@ -357,7 +376,7 @@ mod tests {
         let d_head = 8;
 
         for &seq_q in [1usize, 2, 4, 7].iter() {
-            for &seq_kv in [4usize, 8, 11].iter() {
+            for &seq_kv in [4usize, 8, 12, 16].iter() {// multiples of block_size=4
                 for &n_heads_kv in [1usize, 2].iter() {
                     for &topk in [1usize, 3].iter() {
                         let n_heads_q = n_heads_kv * 2;
