@@ -181,18 +181,33 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
         .add(offsets)
         .reshape::<4, _>([batch, n_heads_kv, seq_q, attended]);
 
-    let gather_idx = all_idx
-        .clone()
-        .reshape::<4, _>([batch, n_heads_kv, seq_q * attended, 1])
-        .repeat(&[1, 1, 1, d_head])
-        .clamp_max((seq_kv - 1) as i64);
+    // Gather k/v with per-position (kv_head, seq) index pairs instead of a
+    // [.., 1]-then-repeat over d_head index tensor. For int64 indices the
+    // repeated tensor is d_head× larger than the gathered data itself
+    // (e.g. 536MB vs 134MB at b=8, kv=2, T=256, att=256) — gather_nd keeps
+    // the index tensor at ~1/d_head of that.
+    // Gather k/v per position without a [.., 1]-then-repeat over d_head index
+    // tensor (int64 repeat is d_head× larger than the data itself: 536MB vs
+    // 134MB at b=8, kv=2, T=256, att=256). View k/v as [B*kv, seq, d] and
+    // gather_nd with (row, seq) pairs — ~1/d_head the index memory.
+    let kv_rows = batch * n_heads_kv;
+    let k_flat = k.reshape::<3, _>([kv_rows, seq_kv, d_head]);
+    let v_flat = v.reshape::<3, _>([kv_rows, seq_kv, d_head]);
 
-    let k_all = k
-        .gather(2, gather_idx.clone())
-        .reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
-    let v_all = v
-        .gather(2, gather_idx)
-        .reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
+    let row_idx = Tensor::<B, 1, Int>::arange(0..kv_rows as i64, &device)
+        .reshape::<3, _>([kv_rows, 1, 1])
+        .repeat(&[1, seq_q * attended, 1]);
+    let seq_idx = all_idx
+        .clone()
+        .reshape::<3, _>([kv_rows, seq_q * attended, 1])
+        .clamp_max((seq_kv - 1) as i64);
+    let gather_nd = Tensor::cat(vec![row_idx, seq_idx], 2); // [B*kv, S*att, 2]
+
+    let k_all = k_flat.gather_nd::<3, 3>(gather_nd.clone());
+    let v_all = v_flat.gather_nd::<3, 3>(gather_nd);
+    // k_all/v_all are [B*kv, S*att, d] — view as [B, kv, S, att, d].
+    let k_all = k_all.reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
+    let v_all = v_all.reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
 
     let q_gqa = q
         .reshape::<5, _>([batch, n_heads_kv, qpkv, seq_q, d_head])
