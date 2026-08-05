@@ -222,9 +222,9 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
         scores = scores.add(
             all_idx
                 .clone()
-                .greater(q_pos)
+                .unsqueeze_dim::<5>(2)
+                .greater(q_pos.unsqueeze_dim::<5>(2))
                 .float()
-                .unsqueeze_dim::<5>(3)
                 .mul_scalar(crate::NEG_INF_SAFE),
         );
     }
