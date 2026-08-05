@@ -1,4 +1,4 @@
-# burn-msa — MiniMax Sparse Attention
+# burn-msa - MiniMax Sparse Attention
 
 [![Crates.io](https://img.shields.io/crates/v/burn-msa)](https://crates.io/crates/burn-msa)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -77,7 +77,7 @@ Input [B, T, D] ──→ IndexBranch ──→ TopKSelector ──→ SparseAtt
 
 1. **Index branch** projects Q/K into low-dim space (`d_idx`), scores each
    KV block via max-pooling.
-2. **TopK selector** picks `topk` highest-scoring blocks per GQA group —
+2. **TopK selector** picks `topk` highest-scoring blocks per GQA group -
    GPU-sync-free.
 3. **Sparse attention** gathers K/V from selected blocks via single batched
    gather, then 5D batched matmul for scores and output.
@@ -101,8 +101,8 @@ Input [B, T, D] ──→ IndexBranch ──→ TopKSelector ──→ SparseAtt
 
 Benchmarked on RTX 5060 Ti, Burn 0.21 vs PyTorch 2.13.
 
-**Attention kernel** (gather + matmul + softmax + output) is **1.2–8.2× faster**
-across all 21 tested configs. Dense attention: **1.1–1.5× faster**.
+**Attention kernel** (gather + matmul + softmax + output) is **1.2-8.2× faster**
+across all 21 tested configs. Dense attention: **1.1-1.5× faster**.
 
 **Full sparse forward** (index branch + topk + attention) is faster for small
 configs and large-scale prefill, but on par or slightly slower for medium

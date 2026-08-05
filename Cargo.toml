@@ -1,9 +1,9 @@
 [package]
 name = "burn-msa"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0"
-description = "MiniMax Sparse Attention (MSA) — block-sparse attention with per-GQA-group top-k block selection for Burn"
+description = "MiniMax Sparse Attention (MSA) - block-sparse attention with per-GQA-group top-k block selection for Burn"
 keywords = ["burn", "attention", "sparse", "gqa", "transformer"]
 repository = "https://github.com/sehaxe/burn-msa"
 homepage = "https://github.com/sehaxe/burn-msa"
@@ -21,6 +21,7 @@ serde = ["dep:serde"]
 burn = { version = "0.21", default-features = false }
 burn-nn = "0.21"
 burn-tensor = "0.21"
+burn-rope = "0.2"
 burn-cuda = { version = "0.21", optional = true, default-features = false }
 cubecl = { version = "0.10", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }

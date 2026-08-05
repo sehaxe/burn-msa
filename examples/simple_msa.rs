@@ -1,27 +1,38 @@
-use burn_ndarray::NdArray;
 use burn_msa::{MsaCache, MsaConfig, MsaModule};
+use burn_ndarray::NdArray;
 
 type B = NdArray;
 
 fn main() {
     let device = Default::default();
     let cfg = MsaConfig::new(128, 4, 2, 32, 16);
-    println!("d_model={} n_heads_q={} n_heads_kv={} topk={} block_size={}",
-        cfg.d_model, cfg.n_heads_q, cfg.n_heads_kv, cfg.topk, cfg.block_size);
+    println!(
+        "d_model={} n_heads_q={} n_heads_kv={} topk={} block_size={}",
+        cfg.d_model, cfg.n_heads_q, cfg.n_heads_kv, cfg.topk, cfg.block_size
+    );
     cfg.validate().expect("invalid config");
 
     let module = MsaModule::<B>::new(&cfg, &device);
 
     let x = burn::tensor::Tensor::<B, 3>::random(
-        [2, 16, 128], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
+        [2, 16, 128],
+        burn::tensor::Distribution::Normal(0.0, 1.0),
+        &device,
+    );
     let result = module.forward(x);
     println!("self-attn output: {:?}", result.output.dims());
     assert_eq!(result.output.dims(), [2, 16, 128]);
 
     let q = burn::tensor::Tensor::<B, 3>::random(
-        [2, 8, 128], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
+        [2, 8, 128],
+        burn::tensor::Distribution::Normal(0.0, 1.0),
+        &device,
+    );
     let kv = burn::tensor::Tensor::<B, 3>::random(
-        [2, 32, 128], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
+        [2, 32, 128],
+        burn::tensor::Distribution::Normal(0.0, 1.0),
+        &device,
+    );
     let result = module.forward_cross(q, kv);
     println!("cross-attn output: {:?}", result.output.dims());
     assert_eq!(result.output.dims(), [2, 8, 128]);

@@ -10,7 +10,11 @@ pub struct MsaCache<B: Backend> {
 
 impl<B: Backend> MsaCache<B> {
     pub fn new(k: Tensor<B, 4>, v: Tensor<B, 4>, k_idx: Tensor<B, 4>) -> Self {
-        Self { k_cache: k, v_cache: v, k_idx_cache: k_idx }
+        Self {
+            k_cache: k,
+            v_cache: v,
+            k_idx_cache: k_idx,
+        }
     }
 
     pub fn update(self, new_k: Tensor<B, 4>, new_v: Tensor<B, 4>, new_k_idx: Tensor<B, 4>) -> Self {

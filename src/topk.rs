@@ -11,7 +11,11 @@ pub struct TopKSelector {
 
 impl TopKSelector {
     pub fn new(topk: usize, block_size: usize, force_local_block: bool) -> Self {
-        Self { topk, block_size, force_local_block }
+        Self {
+            topk,
+            block_size,
+            force_local_block,
+        }
     }
 
     /// `block_scores`: [batch, n_heads_kv, seq_q, n_blocks]
@@ -23,13 +27,13 @@ impl TopKSelector {
 
         // Flatten batch and heads for topk
         let scores_3d = block_scores
-            .permute([0, 1, 3, 2])           // [B, H, Nb, Sq]
+            .permute([0, 1, 3, 2]) // [B, H, Nb, Sq]
             .reshape::<3, _>([batch * h, n_blocks, seq_q])
-            .permute([0, 2, 1]);             // [B*H, Sq, Nb]
+            .permute([0, 2, 1]); // [B*H, Sq, Nb]
 
         let indices_3d = if self.force_local_block && seq_q > 0 && n_blocks > 0 && topk > 1 {
-            let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device)
-                .reshape::<2, _>([seq_q, 1]);
+            let q_pos =
+                Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<2, _>([seq_q, 1]);
             let local_block = q_pos.div_scalar(self.block_size as i64);
             let block_idx = Tensor::<B, 1, Int>::arange(0..n_blocks as i64, &device)
                 .reshape::<2, _>([1, n_blocks]);

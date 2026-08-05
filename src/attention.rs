@@ -1,5 +1,5 @@
 use burn::module::Module;
-use burn::nn::{Linear, LinearConfig, Initializer};
+use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::tensor::activation;
 use burn::tensor::backend::Backend;
 use burn::tensor::{Int, Tensor};
@@ -40,7 +40,8 @@ impl<B: Backend> SparseAttention<B> {
 
     fn to_4d(t: Tensor<B, 3>, n_heads: usize, d_head: usize) -> Tensor<B, 4> {
         let [batch, seq, _] = t.dims();
-        t.reshape::<4, _>([batch, seq, n_heads, d_head]).swap_dims(1, 2)
+        t.reshape::<4, _>([batch, seq, n_heads, d_head])
+            .swap_dims(1, 2)
     }
 
     pub fn forward_sparse(
@@ -72,16 +73,14 @@ impl<B: Backend> SparseAttention<B> {
             self.cfg.causal,
         );
         let [b, _, s, _] = out_4d.dims();
-        let out_3d = out_4d.swap_dims(1, 2).reshape::<3, _>([b, s, self.cfg.n_heads_q * self.cfg.d_head]);
+        let out_3d =
+            out_4d
+                .swap_dims(1, 2)
+                .reshape::<3, _>([b, s, self.cfg.n_heads_q * self.cfg.d_head]);
         (self.out_proj.forward(out_3d), block_attn)
     }
 
-    pub fn forward_dense(
-        &self,
-        q: Tensor<B, 3>,
-        k: Tensor<B, 3>,
-        v: Tensor<B, 3>,
-    ) -> Tensor<B, 3> {
+    pub fn forward_dense(&self, q: Tensor<B, 3>, k: Tensor<B, 3>, v: Tensor<B, 3>) -> Tensor<B, 3> {
         let cfg = &self.cfg;
         let d_head = cfg.d_head;
         let n_heads_q = cfg.n_heads_q;
@@ -104,7 +103,9 @@ impl<B: Backend> SparseAttention<B> {
             let attn = softmax(scores, 3);
             let out_4d = attn.matmul(v_exp);
             let [b, _, s, _] = out_4d.dims();
-            let out_3d = out_4d.swap_dims(1, 2).reshape::<3, _>([b, s, n_heads_q * d_head]);
+            let out_3d = out_4d
+                .swap_dims(1, 2)
+                .reshape::<3, _>([b, s, n_heads_q * d_head]);
             self.out_proj.forward(out_3d)
         } else {
             let s = q_4d.matmul(k_4d.swap_dims(2, 3)).div_scalar(scale);
@@ -112,23 +113,37 @@ impl<B: Backend> SparseAttention<B> {
             let attn = softmax(scores, 3);
             let out_4d = attn.matmul(v_4d);
             let [b, _, s, _] = out_4d.dims();
-            let out_3d = out_4d.swap_dims(1, 2).reshape::<3, _>([b, s, n_heads_q * d_head]);
+            let out_3d = out_4d
+                .swap_dims(1, 2)
+                .reshape::<3, _>([b, s, n_heads_q * d_head]);
             self.out_proj.forward(out_3d)
         }
     }
 }
 
-fn causal_mask_4d<B: Backend>(scores: Tensor<B, 4>, seq_q: usize, seq_kv: usize, causal: bool) -> Tensor<B, 4> {
+fn causal_mask_4d<B: Backend>(
+    scores: Tensor<B, 4>,
+    seq_q: usize,
+    seq_kv: usize,
+    causal: bool,
+) -> Tensor<B, 4> {
     if !causal || seq_q <= 1 {
         return scores;
     }
     let device = scores.device();
-    let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
-    let kv_pos = Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device).reshape::<4, _>([1, 1, 1, seq_kv]);
-    scores.add(kv_pos.greater(q_pos).float().mul_scalar(crate::NEG_INF_SAFE))
+    let q_pos =
+        Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
+    let kv_pos =
+        Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device).reshape::<4, _>([1, 1, 1, seq_kv]);
+    scores.add(
+        kv_pos
+            .greater(q_pos)
+            .float()
+            .mul_scalar(crate::NEG_INF_SAFE),
+    )
 }
 
-/// 5D batched GQA sparse attention — single gather pass.
+/// 5D batched GQA sparse attention - single gather pass.
 ///
 /// Shapes:
 /// - q: [batch, n_heads_q, seq_q, d_head]
@@ -166,14 +181,17 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
         .add(offsets)
         .reshape::<4, _>([batch, n_heads_kv, seq_q, attended]);
 
-    let gather_idx = all_idx.clone()
+    let gather_idx = all_idx
+        .clone()
         .reshape::<4, _>([batch, n_heads_kv, seq_q * attended, 1])
         .repeat(&[1, 1, 1, d_head])
         .clamp_max((seq_kv - 1) as i64);
 
-    let k_all = k.gather(2, gather_idx.clone())
+    let k_all = k
+        .gather(2, gather_idx.clone())
         .reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
-    let v_all = v.gather(2, gather_idx)
+    let v_all = v
+        .gather(2, gather_idx)
         .reshape::<5, _>([batch, n_heads_kv, seq_q, attended, d_head]);
 
     let q_gqa = q
@@ -184,25 +202,31 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
     let mut scores = q_gqa.matmul(k_t).div_scalar(scale);
 
     if causal {
-        let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device)
-            .reshape::<4, _>([1, 1, seq_q, 1]);
+        let q_pos =
+            Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
         scores = scores.add(
-            all_idx.greater(q_pos).float()
+            all_idx
+                .greater(q_pos)
+                .float()
                 .unsqueeze_dim::<5>(3)
-                .mul_scalar(crate::NEG_INF_SAFE)
+                .mul_scalar(crate::NEG_INF_SAFE),
         );
     }
 
     let attn = softmax::<B, 5>(scores, 4);
 
-    let out_5d = attn.clone().matmul(v_all)
+    let out_5d = attn
+        .clone()
+        .matmul(v_all)
         .swap_dims(2, 3)
         .reshape::<4, _>([batch, n_heads_q, seq_q, d_head]);
 
     let ba = attn
         .reshape::<6, _>([batch, n_heads_kv, seq_q, qpkv, topk, block_size])
-        .sum_dim(5).squeeze_dim::<5>(5)
-        .mean_dim(3).squeeze_dim::<4>(3);
+        .sum_dim(5)
+        .squeeze_dim::<5>(5)
+        .mean_dim(3)
+        .squeeze_dim::<4>(3);
 
     (out_5d, ba)
 }
@@ -214,22 +238,32 @@ pub fn softmax<B: Backend, const D: usize>(t: Tensor<B, D>, dim: usize) -> Tenso
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use burn::tensor::{Distribution, TensorData};
     use burn_ndarray::{NdArray, NdArrayDevice};
-    use super::*;
 
-    fn device() -> NdArrayDevice { NdArrayDevice::default() }
+    fn device() -> NdArrayDevice {
+        NdArrayDevice::default()
+    }
 
     fn extract_f32(t: Tensor<NdArray, 4>) -> Vec<f32> {
-        t.into_data().bytes.chunks_exact(4)
+        t.into_data()
+            .bytes
+            .chunks_exact(4)
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sparse_attn_per_token<B: Backend>(
-        q: Tensor<B, 4>, k: Tensor<B, 4>, v: Tensor<B, 4>,
+        q: Tensor<B, 4>,
+        k: Tensor<B, 4>,
+        v: Tensor<B, 4>,
         block_indices: Tensor<B, 4, Int>,
-        scale: f64, block_size: usize, n_heads_kv: usize, n_heads_q: usize,
+        scale: f64,
+        block_size: usize,
+        n_heads_kv: usize,
+        n_heads_q: usize,
     ) -> (Tensor<B, 4>, Tensor<B, 4>) {
         let batch = q.dims()[0];
         let seq_q = q.dims()[2];
@@ -246,16 +280,21 @@ mod tests {
         let mut aw_rows = Vec::with_capacity(n_heads_kv);
 
         for h_kv in 0..n_heads_kv {
-            let k_h = k.clone().slice([0..batch, h_kv..h_kv+1]);
-            let v_h = v.clone().slice([0..batch, h_kv..h_kv+1]);
+            let k_h = k.clone().slice([0..batch, h_kv..h_kv + 1]);
+            let v_h = v.clone().slice([0..batch, h_kv..h_kv + 1]);
             let mut attn_outputs = Vec::with_capacity(seq_q);
             let mut attn_weights = Vec::with_capacity(seq_q);
 
             for t in 0..seq_q {
-                let blk = block_indices.clone().slice([0..batch, h_kv..h_kv+1, t..t+1]);
+                let blk = block_indices
+                    .clone()
+                    .slice([0..batch, h_kv..h_kv + 1, t..t + 1]);
                 let blk_scaled = blk.mul_scalar(block_size as i64);
-                let blk_5d = blk_scaled.unsqueeze_dim::<5>(4).repeat(&[1, 1, 1, 1, block_size]);
-                let idx = blk_5d.add(offsets_5d.clone())
+                let blk_5d = blk_scaled
+                    .unsqueeze_dim::<5>(4)
+                    .repeat(&[1, 1, 1, 1, block_size]);
+                let idx = blk_5d
+                    .add(offsets_5d.clone())
                     .reshape::<4, _>([batch, 1, attended, 1])
                     .repeat(&[1, 1, 1, d_head])
                     .clamp_max((seq_kv - 1) as i64);
@@ -266,15 +305,17 @@ mod tests {
                 let q_t = q.clone().slice([
                     0..batch,
                     (h_kv * q_per_kv)..((h_kv + 1) * q_per_kv),
-                    t..t+1,
+                    t..t + 1,
                 ]);
 
                 let scores = q_t.matmul(k_sel.swap_dims(2, 3)).div_scalar(scale);
                 let attn_n = softmax_4d(scores, 3);
 
-                let aw = attn_n.clone()
+                let aw = attn_n
+                    .clone()
                     .reshape::<5, _>([batch, q_per_kv, 1, topk, block_size])
-                    .sum_dim(4).squeeze_dim::<4>(4);
+                    .sum_dim(4)
+                    .squeeze_dim::<4>(4);
 
                 attn_outputs.push(attn_n.matmul(v_sel));
                 attn_weights.push(aw);
@@ -311,13 +352,19 @@ mod tests {
 
                         let q = Tensor::<NdArray, 4>::random(
                             [batch, n_heads_q, seq_q, d_head],
-                            Distribution::Normal(0.0, 1.0), &device());
+                            Distribution::Normal(0.0, 1.0),
+                            &device(),
+                        );
                         let k = Tensor::<NdArray, 4>::random(
                             [batch, n_heads_kv, seq_kv, d_head],
-                            Distribution::Normal(0.0, 1.0), &device());
+                            Distribution::Normal(0.0, 1.0),
+                            &device(),
+                        );
                         let v = Tensor::<NdArray, 4>::random(
                             [batch, n_heads_kv, seq_kv, d_head],
-                            Distribution::Normal(0.0, 1.0), &device());
+                            Distribution::Normal(0.0, 1.0),
+                            &device(),
+                        );
 
                         let n_blocks = seq_kv.div_ceil(block_size);
                         let topk_actual = topk.min(n_blocks);
@@ -326,13 +373,23 @@ mod tests {
                             .collect();
                         let idx_data: Vec<i64> = per_group.repeat(n_heads_kv);
                         let bi = Tensor::<NdArray, 4, Int>::from_data(
-                            TensorData::new(idx_data, [batch, n_heads_kv, seq_q, topk_actual]), &device());
+                            TensorData::new(idx_data, [batch, n_heads_kv, seq_q, topk_actual]),
+                            &device(),
+                        );
 
                         let (ref_out, _) = sparse_attn_per_token(
-                            q.clone(), k.clone(), v.clone(), bi.clone(),
-                            scale, block_size, n_heads_kv, n_heads_q);
+                            q.clone(),
+                            k.clone(),
+                            v.clone(),
+                            bi.clone(),
+                            scale,
+                            block_size,
+                            n_heads_kv,
+                            n_heads_q,
+                        );
                         let (batched_out, _) = sparse_attn_batched_gqa(
-                            q, k, v, bi, scale, block_size, n_heads_kv, n_heads_q, false);
+                            q, k, v, bi, scale, block_size, n_heads_kv, n_heads_q, false,
+                        );
 
                         let ref_vals = extract_f32(ref_out);
                         let batched_vals = extract_f32(batched_out);
@@ -340,8 +397,12 @@ mod tests {
                         assert_eq!(ref_vals.len(), batched_vals.len());
 
                         for (i, (r, b)) in ref_vals.iter().zip(batched_vals.iter()).enumerate() {
-                            if r.is_nan() && b.is_nan() { continue; }
-                            if *r == 0.0 && *b == 0.0 { continue; }
+                            if r.is_nan() && b.is_nan() {
+                                continue;
+                            }
+                            if *r == 0.0 && *b == 0.0 {
+                                continue;
+                            }
                             let abs_diff = (r - b).abs();
                             let rel_diff = abs_diff / r.abs().max(b.abs()).max(f32::EPSILON);
                             assert!(

@@ -1,7 +1,7 @@
 use burn::module::Module;
-use burn::nn::{Linear, LinearConfig, Initializer};
+use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::tensor::backend::Backend;
-use burn::tensor::{Int, Tensor, ops::PadMode};
+use burn::tensor::{ops::PadMode, Int, Tensor};
 
 use crate::config::MsaConfig;
 
@@ -67,7 +67,12 @@ impl<B: Backend> IndexBranch<B> {
                 .reshape::<4, _>([1, 1, seq_q, 1]);
             let kv_pos = Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device)
                 .reshape::<4, _>([1, 1, 1, seq_kv]);
-            scores = scores.add(kv_pos.greater(q_pos).float().mul_scalar(crate::NEG_INF_SAFE));
+            scores = scores.add(
+                kv_pos
+                    .greater(q_pos)
+                    .float()
+                    .mul_scalar(crate::NEG_INF_SAFE),
+            );
         }
 
         let n_blocks = seq_kv.div_ceil(block_size);

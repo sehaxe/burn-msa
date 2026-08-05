@@ -13,10 +13,14 @@ impl KlAlignmentLoss {
         let gathered = block_scores.gather(3, selected_indices);
         let smax = gathered.clone().max_dim(3);
         let shifted = gathered.sub(smax);
-        let log_p = shifted.clone().sub(shifted.exp().sum_dim(3).log().add_scalar(1e-10));
+        let log_p = shifted
+            .clone()
+            .sub(shifted.exp().sum_dim(3).log().add_scalar(1e-10));
 
         let p_teacher = attn_weights.detach();
-        let p_target = p_teacher.clone().div(p_teacher.sum_dim(3).add_scalar(1e-10));
+        let p_target = p_teacher
+            .clone()
+            .div(p_teacher.sum_dim(3).add_scalar(1e-10));
 
         p_target.mul(log_p).neg().mean()
     }
