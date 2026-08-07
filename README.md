@@ -99,24 +99,37 @@ Input [B, T, D] ──→ IndexBranch ──→ TopKSelector ──→ SparseAtt
 
 ## Performance
 
-Benchmarked on RTX 5060 Ti, Burn 0.21 vs PyTorch 2.13.
+Benchmarked on RTX 5060 Ti, Burn 0.21 vs the original PyTorch MSA
+(https://github.com/MiniMax-AI/MSA, gather-based sparse attention).
 
-**Attention kernel** (gather + matmul + softmax + output) is **1.2-8.2× faster**
-across all 21 tested configs. Dense attention: **1.1-1.5× faster**.
+**vs the burn tensor path** the fused kernel is **~2050× faster** (1.6 ms vs
+3.31 s at b=4, hq=32, kv=8, S=2048, attended=512) and the index branch's
+peak memory is cut **8×** (536 MB → 67 MB, chunked block scores).
 
-**Full sparse forward** (index branch + topk + attention) is faster for small
-configs and large-scale prefill, but on par or slightly slower for medium
-configs where the index branch overhead dominates. This gap comes from Burn's
-cubecl matmul vs PyTorch's cuBLAS for small matrix sizes.
-For long contexts (>32K) the attention kernel dominates and burn-msa wins
-decisively.
+**vs the original PyTorch MSA** (cuBLAS gather+matmul+softmax):
 
-| Config | Burn CUDA | PyTorch CUDA | Attention speedup | Full sparse |
-|--------|-----------|--------------|-------------------|-------------|
-| small (d=128, seq=256) | 361 µs | 431 µs | 1.26× | 1.19× |
-| large (d=512, seq=256, kv=4096) | 1,508 µs | 1,897 µs | 1.26× | 0.70× |
-| xl (d=768, seq=512, kv=8192) | 26,028 µs | 29,772 µs | 1.14× | 0.92× |
-| decode (d=512, seq=1, kv=64K) | 159 µs | 1,303 µs | **8.2×** | 0.57× |
+| Config | burn fused | PyTorch | burn vs PT |
+|--------|-----------|---------|------------|
+| small (att=128) | 0.21 ms | 0.25 ms | **1.2×** |
+| med (att=256) | 0.60 ms | 0.26 ms | 0.4× |
+| large (att=512) | 2.49 ms | 0.81 ms | 0.3× |
+| xl (att=2048) | 47 ms | 13.5 ms | 0.3× |
+| prefill 8k | 3.99 ms | 2.06 ms | 0.5× |
+| decode 64k (S=1) | 1.46 ms | 0.19 ms | 0.13× |
+
+The fused kernel wins at small attended sizes (no gather materialization, no
+O(S²)) but its per-query serial loops lose to PyTorch's batched cuBLAS
+matmuls at medium+ attended and at decode (under-parallelized for S=1). A
+flash-style tiled kernel (shared-memory k/v staging, online softmax) is the
+path to beating PyTorch across the board.
+
+**Memory vs the original PyTorch MSA** (xl config, gather-based):
+PyTorch materializes the 5D gather indices + k_sel + v_sel
+([B,Hkv,Sq,att,d] each) — **~4.3 GB peak**. The fused kernel computes the
+attended k/v in registers/shared — **~20 MB peak** (~215× less).
+
+**vs the burn tensor path** the fused kernel is **~2050× faster** and
+**~8× less peak memory** for the block scores.
 
 ## Training with KL alignment
 

@@ -207,6 +207,80 @@ mod tests {
     use burn_cuda::Cuda;
 
     #[test]
+    #[ignore]
+    fn pt_compare_bench() {
+        type B = Cuda;
+        let device = Default::default();
+        let configs: &[(&str, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)] = &[
+            ("small", 128, 4, 2, 32, 16, 32, 4, 1, 256, 256),
+            ("med", 256, 8, 2, 32, 32, 64, 4, 1, 256, 1024),
+            ("large", 512, 8, 2, 64, 64, 64, 8, 1, 256, 4096),
+            ("xl", 768, 12, 4, 64, 64, 128, 16, 1, 512, 8192),
+            ("prefill_8k", 512, 8, 2, 64, 64, 64, 8, 1, 512, 8192),
+            ("decode_64k", 512, 8, 2, 64, 64, 64, 8, 1, 1, 65536),
+        ];
+        for &(name, dm, nq, nk, dh, di, bs, tk, batch, sq, sk) in configs {
+            let _ = dm;
+            let q: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nq, sq, dh], Distribution::Normal(0.0, 1.0), &device);
+            let k: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
+            let v: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
+            let nb = sk.div_ceil(bs);
+            let bi_data: Vec<i32> = (0..(batch * nk * sq * tk) as i32)
+                .map(|i| (i * tk as i32 + i / (sq as i32 * tk as i32)) % (nb as i32 * tk as i32) / tk as i32)
+                .collect();
+            let bi: Tensor<B, 4, Int> = Tensor::<B, 4, Int>::from_data(TensorData::new(bi_data, [batch, nk, sq, tk]), &device).reshape([batch, nk, sq, tk]);
+            let scale = (di as f64).sqrt();
+            for _ in 0..10 {
+                let (o, _) = sparse_attn_cuda(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
+                o.clone().to_data();
+            }
+            let runs = if batch * sq <= 256 { 50 } else if batch * sq <= 4096 { 30 } else { 15 };
+            let t0 = std::time::Instant::now();
+            for _ in 0..runs {
+                let (o, _) = sparse_attn_cuda(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
+                o.clone().to_data();
+            }
+            let ms = t0.elapsed().as_secs_f64() / runs as f64 * 1e3;
+            for _ in 0..5 {
+                let (o, _) = crate::sparse_kernel_v2::sparse_attn_cuda_v2(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
+                o.clone().to_data();
+            }
+            let t0 = std::time::Instant::now();
+            for _ in 0..runs {
+                let (o, _) = crate::sparse_kernel_v2::sparse_attn_cuda_v2(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
+                o.clone().to_data();
+            }
+            let ms2 = t0.elapsed().as_secs_f64() / runs as f64 * 1e3;
+            println!("{name:<12} v1 {ms:>8.3} v2 {ms2:>8.3} ms");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn final_bench() {
+        type B = Cuda;
+        let device = Default::default();
+        let (b2, hq2, hkv2, s2, d2, topk2, bs2) = (4usize, 32, 8, 2048, 64, 16, 32);
+        let scale2 = d2 as f64;
+        let q2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hq2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let k2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let v2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let nb = s2 / bs2;
+        let bi_data: Vec<i32> = (0..(b2 * hkv2 * s2 * topk2) as i32)
+            .map(|i| (i * topk2 as i32 + i / (s2 as i32 * topk2 as i32)) % (nb as i32 * topk2 as i32) / topk2 as i32)
+            .collect();
+        let bi2: Tensor<B, 4, Int> = Tensor::<B, 4, Int>::from_data(TensorData::new(bi_data, [b2, hkv2, s2, topk2]), &device).reshape([b2, hkv2, s2, topk2]);
+        q2.clone().to_data();
+        for _ in 0..5 { let _ = sparse_attn_cuda(q2.clone(), k2.clone(), v2.clone(), bi2.clone(), scale2, bs2, hkv2, hq2, false); }
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 { let _ = sparse_attn_cuda(q2.clone(), k2.clone(), v2.clone(), bi2.clone(), scale2, bs2, hkv2, hq2, false); }
+        println!("FUSED {:?}", t0.elapsed() / 20);
+        let t0 = std::time::Instant::now();
+        for _ in 0..3 { let _ = sparse_attn_batched_gqa(q2.clone(), k2.clone(), v2.clone(), bi2.clone(), scale2, bs2, hkv2, hq2, false); }
+        println!("ORIG  {:?}", t0.elapsed() / 3);
+    }
+
+    #[test]
     fn kernel_matches_batched_gqa() {
         type B = Cuda;
         let device = Default::default();
