@@ -55,38 +55,63 @@ impl<B: Backend> IndexBranch<B> {
         scale: f64,
         causal: bool,
     ) -> Tensor<B, 4> {
-        let [batch, h_kv, seq_q, _] = q_idx.dims();
+        let [batch, h_kv, seq_q, d_idx] = q_idx.dims();
         let seq_kv = k_idx.dims()[2];
-
-        let k_t = k_idx.swap_dims(2, 3);
-        let mut scores = q_idx.matmul(k_t).div_scalar(scale);
-
-        if causal && seq_q > 1 && seq_kv > 1 {
-            let device = scores.device();
-            let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device)
-                .reshape::<4, _>([1, 1, seq_q, 1]);
-            let kv_pos = Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device)
-                .reshape::<4, _>([1, 1, 1, seq_kv]);
-            scores = scores.add(
-                kv_pos
-                    .greater(q_pos)
-                    .float()
-                    .mul_scalar(crate::NEG_INF_SAFE),
-            );
-        }
-
         let n_blocks = seq_kv.div_ceil(block_size);
-        let pad_len = (block_size - seq_kv % block_size) % block_size;
-        if pad_len > 0 {
-            scores = scores.pad(
-                [(0, 0), (0, 0), (0, 0), (0, pad_len)],
-                PadMode::Constant(f32::NEG_INFINITY),
+
+        // Chunked block scores: matmul q·k_chunk^T over `CHUNK` blocks at a
+        // time instead of the full [B, Hkv, S, S] matrix, then block-max each
+        // chunk. This caps the peak tensor at [B, Hkv, S, CHUNK·block_size]
+        // (~8× less than the full S² scores at CHUNK=8) — the dominant memory
+        // consumer in MSA training at long sequences.
+        const CHUNK: usize = 8;
+        let padded_kv = n_blocks * block_size;
+        let k_pad = if padded_kv > seq_kv {
+            k_idx.pad(
+                [(0, 0), (0, 0), (0, padded_kv - seq_kv), (0, 0)],
+                PadMode::Constant(0.0),
+            )
+        } else {
+            k_idx
+        };
+        let device = q_idx.device();
+        let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device)
+            .reshape::<4, _>([1, 1, seq_q, 1]);
+        let kv_pos = Tensor::<B, 1, Int>::arange(0..padded_kv as i64, &device)
+            .reshape::<4, _>([1, 1, 1, padded_kv]);
+
+        let mut out_chunks = Vec::with_capacity(n_blocks.div_ceil(CHUNK));
+        for start in (0..n_blocks).step_by(CHUNK) {
+            let end = (start + CHUNK).min(n_blocks);
+            let c = end - start;
+            let k_chunk = k_pad
+                .clone()
+                .slice([0..batch, 0..h_kv, start * block_size..end * block_size, 0..d_idx]);
+            let mut sc = q_idx.clone().matmul(k_chunk.swap_dims(2, 3)).div_scalar(scale);
+
+            // causal mask: kv_pos > q_pos -> -1e4 (only for real tokens)
+            if causal && seq_q > 1 && seq_kv > 1 {
+                let q_pos_c = q_pos.clone();
+                let kv_pos_c = kv_pos
+                    .clone()
+                    .slice([0..1, 0..1, 0..1, start * block_size..end * block_size]);
+                sc = sc.add(kv_pos_c.greater(q_pos_c).float().mul_scalar(crate::NEG_INF_SAFE));
+            }
+            // padding: tokens >= seq_kv -> -inf (ignored by the block max)
+            if padded_kv > seq_kv {
+                let invalid = kv_pos
+                    .clone()
+                    .slice([0..1, 0..1, 0..1, start * block_size..end * block_size])
+                    .lower_equal_elem((seq_kv - 1) as i64)
+                    .float();
+                sc = sc.mul(invalid.clone()).add(invalid.neg().add_scalar(1.0).mul_scalar(f32::NEG_INFINITY));
+            }
+            out_chunks.push(
+                sc.reshape::<5, _>([batch, h_kv, seq_q, c, block_size])
+                    .max_dim(4)
+                    .squeeze_dim::<4>(4),
             );
         }
-
-        scores
-            .reshape::<5, _>([batch, h_kv, seq_q, n_blocks, block_size])
-            .max_dim(4)
-            .squeeze_dim::<4>(4)
+        Tensor::cat(out_chunks, 3)
     }
 }
