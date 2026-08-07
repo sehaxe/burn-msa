@@ -241,17 +241,7 @@ mod tests {
                 o.clone().to_data();
             }
             let ms = t0.elapsed().as_secs_f64() / runs as f64 * 1e3;
-            for _ in 0..5 {
-                let (o, _) = crate::sparse_kernel_v2::sparse_attn_cuda_v2(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
-                o.clone().to_data();
-            }
-            let t0 = std::time::Instant::now();
-            for _ in 0..runs {
-                let (o, _) = crate::sparse_kernel_v2::sparse_attn_cuda_v2(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
-                o.clone().to_data();
-            }
-            let ms2 = t0.elapsed().as_secs_f64() / runs as f64 * 1e3;
-            println!("{name:<12} v1 {ms:>8.3} v2 {ms2:>8.3} ms");
+            println!("{name:<12} attn {ms:>8.3} ms");
         }
     }
 
