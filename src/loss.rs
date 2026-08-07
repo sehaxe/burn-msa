@@ -1,4 +1,4 @@
-use burn::tensor::backend::Backend;
+use burn::backend::Backend;
 use burn::tensor::{Int, Tensor};
 
 pub struct KlAlignmentLoss;
@@ -6,10 +6,10 @@ pub struct KlAlignmentLoss;
 impl KlAlignmentLoss {
     pub fn compute<B: Backend>(
         &self,
-        block_scores: Tensor<B, 4>,
-        attn_weights: Tensor<B, 4>,
-        selected_indices: Tensor<B, 4, Int>,
-    ) -> Tensor<B, 1> {
+        block_scores: Tensor<4>,
+        attn_weights: Tensor<4>,
+        selected_indices: Tensor<4, Int>,
+    ) -> Tensor<1> {
         let gathered = block_scores.gather(3, selected_indices);
         let smax = gathered.clone().max_dim(3);
         let shifted = gathered.sub(smax);

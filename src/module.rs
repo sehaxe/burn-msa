@@ -1,5 +1,6 @@
 use burn::module::Module;
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
+use burn::backend::Backend;
 use burn::tensor::Tensor;
 use burn_rope::RotaryEmbedding;
 
@@ -9,22 +10,23 @@ use crate::index_branch::IndexBranch;
 use crate::loss::KlAlignmentLoss;
 use crate::topk::TopKSelector;
 
-pub struct MsaOutput<B: Backend> {
-    pub output: Tensor<B, 3>,
-    pub kl_loss: Option<Tensor<B, 1>>,
+pub struct MsaOutput {
+    pub output: Tensor<3>,
+    pub kl_loss: Option<Tensor<1>>,
 }
 
 #[derive(Module, Debug)]
-pub struct MsaModule<B: Backend> {
-    pub index_branch: IndexBranch<B>,
-    pub attention: SparseAttention<B>,
+pub struct MsaModule {
+    pub index_branch: IndexBranch,
+    pub attention: SparseAttention,
     #[module(skip)]
-    pub rope: Option<RotaryEmbedding<B>>,
+    pub rope: Option<RotaryEmbedding>,
+    #[module(skip)]
     pub cfg: MsaConfig,
 }
 
-impl<B: Backend> MsaModule<B> {
-    pub fn new(cfg: &MsaConfig, device: &B::Device) -> Self {
+impl MsaModule {
+    pub fn new(cfg: &MsaConfig, device: &Device) -> Self {
         let rope = if cfg.use_rope {
             Some(RotaryEmbedding::new(
                 cfg.d_model,
@@ -44,16 +46,16 @@ impl<B: Backend> MsaModule<B> {
         }
     }
 
-    pub fn forward(&self, x: Tensor<B, 3>) -> MsaOutput<B> {
-        self.forward_cross(x.clone(), x)
+    pub fn forward<B: Backend>(&self, x: Tensor<3>) -> MsaOutput {
+        self.forward_cross::<B>(x.clone(), x)
     }
 
-    pub fn forward_cross(
+    pub fn forward_cross<B: Backend>(
         &self,
-        hidden_states: Tensor<B, 3>,
-        kv_states: Tensor<B, 3>,
-    ) -> MsaOutput<B> {
-        let (output, kl_loss) = self.forward_internal(hidden_states, kv_states);
+        hidden_states: Tensor<3>,
+        kv_states: Tensor<3>,
+    ) -> MsaOutput {
+        let (output, kl_loss) = self.forward_internal::<B>(hidden_states, kv_states);
         MsaOutput {
             output,
             kl_loss: if self.cfg.use_kl_loss {
@@ -64,11 +66,11 @@ impl<B: Backend> MsaModule<B> {
         }
     }
 
-    fn forward_internal(
+    fn forward_internal<B: Backend>(
         &self,
-        hidden_states: Tensor<B, 3>,
-        kv_states: Tensor<B, 3>,
-    ) -> (Tensor<B, 3>, Tensor<B, 1>) {
+        hidden_states: Tensor<3>,
+        kv_states: Tensor<3>,
+    ) -> (Tensor<3>, Tensor<1>) {
         let cfg = &self.cfg;
 
         let idx_input = if cfg.gradient_detach {
@@ -91,7 +93,7 @@ impl<B: Backend> MsaModule<B> {
                 .compute_block_scores(q_idx, k_idx, cfg.block_size, scale, cfg.causal);
 
         let selector = TopKSelector::new(cfg.topk, cfg.block_size, cfg.force_local_block);
-        let block_indices = selector.select(block_scores.clone());
+        let block_indices = selector.select::<B>(block_scores.clone());
 
         let q = self.attention.q_proj.forward(hidden_states);
         let k = self.attention.k_proj.forward(kv_states.clone());
@@ -111,7 +113,7 @@ impl<B: Backend> MsaModule<B> {
 
         let kl_loss = if cfg.use_kl_loss {
             KlAlignmentLoss
-                .compute(block_scores, block_attn, block_indices)
+                .compute::<B>(block_scores, block_attn, block_indices)
                 .mul_scalar(cfg.kl_coeff)
         } else {
             Tensor::zeros([1], &output.device())
@@ -119,14 +121,14 @@ impl<B: Backend> MsaModule<B> {
         (output, kl_loss)
     }
 
-    pub fn forward_dense(
+    pub fn forward_dense<B: Backend>(
         &self,
-        hidden_states: Tensor<B, 3>,
-        kv_states: Tensor<B, 3>,
-    ) -> Tensor<B, 3> {
+        hidden_states: Tensor<3>,
+        kv_states: Tensor<3>,
+    ) -> Tensor<3> {
         let q = self.attention.q_proj.forward(hidden_states);
         let k = self.attention.k_proj.forward(kv_states.clone());
         let v = self.attention.v_proj.forward(kv_states);
-        self.attention.forward_dense(q, k, v)
+        self.attention.forward_dense::<B>(q, k, v)
     }
 }

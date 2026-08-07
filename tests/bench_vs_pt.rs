@@ -1,10 +1,11 @@
 #![allow(missing_docs, non_snake_case, dead_code, unused_imports)]
+#![cfg(feature = "cuda")]
 use burn::tensor::{Distribution, Tensor};
-use burn_cuda::Cuda;
+use burn_cubecl::CubeBackend;
 use burn_msa::{MsaConfig, MsaModule};
 use std::time::Instant;
 
-type B = Cuda;
+type B = CubeBackend<cubecl::cuda::CudaRuntime>;
 
 fn time_it(runs: usize, mut f: impl FnMut()) -> f64 {
     for _ in 0..(runs.min(5)) {
@@ -95,9 +96,9 @@ fn bench_cuda() {
         };
 
         // 1. Index+topk
-        let m1 = MsaModule::<B>::new(&cfg, &dev);
-        let q1 = Tensor::<B, 3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv1 = Tensor::<B, 3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m1 = MsaModule::new(&cfg, &dev);
+        let q1 = Tensor::<3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv1 = Tensor::<3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
         let di_c = di;
         let bs_c = bs;
         let tk_c = tk;
@@ -113,17 +114,17 @@ fn bench_cuda() {
         });
 
         // 2. Full sparse
-        let m2 = MsaModule::<B>::new(&cfg, &dev);
-        let q2 = Tensor::<B, 3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv2 = Tensor::<B, 3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m2 = MsaModule::new(&cfg, &dev);
+        let q2 = Tensor::<3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv2 = Tensor::<3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
         let t_full = time_it(runs, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
 
         // 3. Attention-only
-        let m3 = MsaModule::<B>::new(&cfg, &dev);
-        let q3 = Tensor::<B, 3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv3 = Tensor::<B, 3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m3 = MsaModule::new(&cfg, &dev);
+        let q3 = Tensor::<3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv3 = Tensor::<3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
         let idx_i = q3.clone().detach();
         let kv_i = kv3.clone().detach();
         let (qi, ki) = m3.index_branch.forward(idx_i, kv_i, nk, di);
@@ -147,9 +148,9 @@ fn bench_cuda() {
         });
 
         // 4. Dense
-        let m4 = MsaModule::<B>::new(&cfg, &dev);
-        let q4 = Tensor::<B, 3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv4 = Tensor::<B, 3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m4 = MsaModule::new(&cfg, &dev);
+        let q4 = Tensor::<3>::random([batch, Sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv4 = Tensor::<3>::random([batch, Sk, dm], Distribution::Normal(0.0, 1.0), &dev);
         let (qp_d, kp_d, vp_d) = {
             let a = &m4.attention;
             (

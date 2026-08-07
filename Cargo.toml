@@ -18,19 +18,18 @@ cubecl = ["dep:cubecl"]
 serde = ["dep:serde"]
 
 [dependencies]
-burn = { version = "0.21", default-features = false }
-burn-nn = "0.21"
-burn-tensor = "0.21"
-burn-rope = "0.2"
-burn-cuda = { version = "0.21", optional = true, default-features = false }
-burn-cubecl = { version = "0.21", optional = true }
-cubecl = { version = "0.10", optional = true, default-features = false, features = ["std"] }
+burn = { version = "0.22.0-pre.1", default-features = false, features = ["std", "extension"] }
+burn-nn = "0.22.0-pre.1"
+burn-tensor = "0.22.0-pre.1"
+burn-rope = { path = "../burn-rope" }
+burn-cuda = { version = "0.22.0-pre.1", optional = true, default-features = false }
+burn-cubecl = { version = "0.22.0-pre.1", optional = true }
+cubecl = { version = "0.11.0-pre.1", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
-burn-ndarray = { version = "0.21", features = ["blas-openblas"] }
-burn = { version = "0.21", features = ["ndarray"] }
-burn-cuda = { version = "0.21", default-features = false }
+burn-ndarray = { version = "0.22.0-pre.1", features = ["blas-openblas"] }
+burn-dispatch = { version = "0.22.0-pre.1", features = ["cuda"] }
 
 [package.metadata.docs.rs]
 all-features = true

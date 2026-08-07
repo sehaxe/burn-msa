@@ -1,18 +1,19 @@
 use burn::module::Module;
+use burn::tensor::Device;
 use burn::nn::{Initializer, Linear, LinearConfig};
-use burn::tensor::backend::Backend;
+use burn::backend::Backend;
 use burn::tensor::{ops::PadMode, Int, Tensor};
 
 use crate::config::MsaConfig;
 
 #[derive(Module, Debug)]
-pub struct IndexBranch<B: Backend> {
-    pub q_proj: Linear<B>,
-    pub k_proj: Linear<B>,
+pub struct IndexBranch {
+    pub q_proj: Linear,
+    pub k_proj: Linear,
 }
 
-impl<B: Backend> IndexBranch<B> {
-    pub fn new(cfg: &MsaConfig, device: &B::Device) -> Self {
+impl IndexBranch {
+    pub fn new(cfg: &MsaConfig, device: &Device) -> Self {
         Self {
             q_proj: LinearConfig::new(cfg.d_model, cfg.n_heads_kv * cfg.d_idx)
                 .with_bias(false)
@@ -27,11 +28,11 @@ impl<B: Backend> IndexBranch<B> {
 
     pub fn forward(
         &self,
-        hidden_states: Tensor<B, 3>,
-        kv_states: Tensor<B, 3>,
+        hidden_states: Tensor<3>,
+        kv_states: Tensor<3>,
         n_heads_kv: usize,
         d_idx: usize,
-    ) -> (Tensor<B, 4>, Tensor<B, 4>) {
+    ) -> (Tensor<4>, Tensor<4>) {
         let q_3d = self.q_proj.forward(hidden_states);
         let k_3d = self.k_proj.forward(kv_states);
 
@@ -49,12 +50,12 @@ impl<B: Backend> IndexBranch<B> {
 
     pub fn compute_block_scores(
         &self,
-        q_idx: Tensor<B, 4>,
-        k_idx: Tensor<B, 4>,
+        q_idx: Tensor<4>,
+        k_idx: Tensor<4>,
         block_size: usize,
         scale: f64,
         causal: bool,
-    ) -> Tensor<B, 4> {
+    ) -> Tensor<4> {
         let [batch, h_kv, seq_q, d_idx] = q_idx.dims();
         let seq_kv = k_idx.dims()[2];
         let n_blocks = seq_kv.div_ceil(block_size);
@@ -75,9 +76,9 @@ impl<B: Backend> IndexBranch<B> {
             k_idx
         };
         let device = q_idx.device();
-        let q_pos = Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device)
+        let q_pos = Tensor::<1, Int>::arange(0..seq_q as i64, &device)
             .reshape::<4, _>([1, 1, seq_q, 1]);
-        let kv_pos = Tensor::<B, 1, Int>::arange(0..padded_kv as i64, &device)
+        let kv_pos = Tensor::<1, Int>::arange(0..padded_kv as i64, &device)
             .reshape::<4, _>([1, 1, 1, padded_kv]);
 
         let mut out_chunks = Vec::with_capacity(n_blocks.div_ceil(CHUNK));

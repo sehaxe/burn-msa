@@ -5,7 +5,7 @@
 //! weighted output. Only the top-K selected blocks' tokens are touched:
 //! O(S·topk·block_size·d) instead of the tensor path's O(S²).
 
-use burn::tensor::backend::Backend;
+use burn::backend::Backend;
 use burn::tensor::{Int, Tensor};
 use burn_cubecl::CubeBackend;
 use cubecl::prelude::*;
@@ -14,12 +14,12 @@ use std::any::TypeId;
 
 #[cube(launch_unchecked)]
 fn msa_sparse_attn_kernel<F: Float>(
-    q: &Array<F>,       // [B, Hq, S, d]
-    k: &Array<F>,       // [B, Hkv, S, d]
-    v: &Array<F>,       // [B, Hkv, S, d]
-    bi: &Array<i32>,    // [B, Hkv, S, topk]
-    out: &mut Array<F>, // [B, Hq, S, d]
-    ba: &mut Array<F>,  // [B, Hkv, S, topk]
+    q: &[F],       // [B, Hq, S, d]
+    k: &[F],       // [B, Hkv, S, d]
+    v: &[F],       // [B, Hkv, S, d]
+    bi: &[i32],    // [B, Hkv, S, topk]
+    out: &mut [F], // [B, Hq, S, d]
+    ba: &mut [F],  // [B, Hkv, S, topk]
     scale: f32,
     seq_kv: u32,
     #[comptime] n_heads_kv: u32,
@@ -48,7 +48,7 @@ fn msa_sparse_attn_kernel<F: Float>(
         let kvflat = (b * n_hkv + h_kv) * skv * d;
         let birow = (b * n_hkv + h_kv) * skv * topk + t * topk;
 
-        let mut scores = SharedMemory::<F>::new(n_att * qpkv);
+        let mut scores = Shared::<[F]>::new_slice(n_att * qpkv);
         let mut max_s = F::new(0.0_f32);
         for m in 0..n_att {
             let blk = m / bs;
@@ -123,31 +123,32 @@ fn msa_sparse_attn_kernel<F: Float>(
 /// the bare CUDA `CubeBackend`.
 #[allow(clippy::too_many_arguments)]
 pub fn sparse_attn_cuda<B: Backend>(
-    q: Tensor<B, 4>,
-    k: Tensor<B, 4>,
-    v: Tensor<B, 4>,
-    block_indices: Tensor<B, 4, Int>,
+    q: Tensor<4>,
+    k: Tensor<4>,
+    v: Tensor<4>,
+    block_indices: Tensor<4, Int>,
     scale: f64,
     block_size: usize,
     n_heads_kv: usize,
     n_heads_q: usize,
     causal: bool,
-) -> Option<(Tensor<B, 4>, Tensor<B, 4>)> {
+) -> Option<(Tensor<4>, Tensor<4>)>
+where
+    burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+{
     use burn_cubecl::tensor::CubeTensor;
-
-    if TypeId::of::<B>() != TypeId::of::<CubeBackend<cubecl::cuda::CudaRuntime, f32, i32, u8>>() {
-        return None;
-    }
-    let cube = |t: &Tensor<B, 4>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
-        let prim = t.clone().into_primitive().tensor();
+    let cube = |t: &Tensor<4>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
+        let prim = t.clone().try_into_primitive::<B>().ok()?;
         let c = (&prim as &dyn Any).downcast_ref::<CubeTensor<cubecl::cuda::CudaRuntime>>()?;
         Some(c.clone())
     };
-    let cubei = |t: &Tensor<B, 4, Int>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
-        let prim = t.clone().into_primitive();
+    let cubei = |t: &Tensor<4, Int>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
+        let prim = t.clone().try_into_primitive::<B>().ok()?;
         let c = (&prim as &dyn Any).downcast_ref::<CubeTensor<cubecl::cuda::CudaRuntime>>()?;
         Some(c.clone())
     };
+    let q_prim = q.clone().try_into_primitive::<B>();
+    let qp0 = q.clone().try_into_primitive::<B>();
     let q_c = cube(&q)?;
     let k_c = cube(&k)?;
     let v_c = cube(&v)?;
@@ -161,8 +162,8 @@ pub fn sparse_attn_cuda<B: Backend>(
     let topk = block_indices.dims()[3];
     let attended = topk * block_size;
 
-    let out = Tensor::<B, 4>::empty([batch, h_q, seq_q, d], &q.device());
-    let ba = Tensor::<B, 4>::empty([batch, n_heads_kv, seq_q, topk], &q.device());
+    let out = Tensor::<4>::empty([batch, h_q, seq_q, d], &q.device());
+    let ba = Tensor::<4>::empty([batch, n_heads_kv, seq_q, topk], &q.device());
     let out_c = cube(&out)?;
     let ba_c = cube(&ba)?;
 
@@ -177,12 +178,12 @@ pub fn sparse_attn_cuda<B: Backend>(
             &client,
             cube_count,
             cube_dim,
-            ArrayArg::from_raw_parts(q_c.handle, batch * h_q * seq_q * d),
-            ArrayArg::from_raw_parts(k_c.handle, batch * n_heads_kv * seq_kv * d),
-            ArrayArg::from_raw_parts(v_c.handle, batch * n_heads_kv * seq_kv * d),
-            ArrayArg::from_raw_parts(bi_c.handle, batch * n_heads_kv * seq_q * topk),
-            ArrayArg::from_raw_parts(out_c.handle, batch * h_q * seq_q * d),
-            ArrayArg::from_raw_parts(ba_c.handle, batch * n_heads_kv * seq_q * topk),
+            BufferArg::from_raw_parts(q_c.handle, batch * h_q * seq_q * d),
+            BufferArg::from_raw_parts(k_c.handle, batch * n_heads_kv * seq_kv * d),
+            BufferArg::from_raw_parts(v_c.handle, batch * n_heads_kv * seq_kv * d),
+            BufferArg::from_raw_parts(bi_c.handle, batch * n_heads_kv * seq_q * topk),
+            BufferArg::from_raw_parts(out_c.handle, batch * h_q * seq_q * d),
+            BufferArg::from_raw_parts(ba_c.handle, batch * n_heads_kv * seq_q * topk),
             (1.0 / scale) as f32,
             seq_kv as u32,
             n_heads_kv as u32,
@@ -203,14 +204,15 @@ pub fn sparse_attn_cuda<B: Backend>(
 mod tests {
     use super::*;
     use crate::attention::sparse_attn_batched_gqa;
-    use burn::tensor::{Distribution, Tensor, TensorData};
-    use burn_cuda::Cuda;
+    use burn::tensor::{Device, Distribution, Tensor, TensorData};
+    use burn_cubecl::CubeBackend;
+    type Cuda = CubeBackend<cubecl::cuda::CudaRuntime>;
 
     #[test]
     #[ignore]
     fn pt_compare_bench() {
         type B = Cuda;
-        let device = Default::default();
+        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
         let configs: &[(&str, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)] = &[
             ("small", 128, 4, 2, 32, 16, 32, 4, 1, 256, 256),
             ("med", 256, 8, 2, 32, 32, 64, 4, 1, 256, 1024),
@@ -221,14 +223,14 @@ mod tests {
         ];
         for &(name, dm, nq, nk, dh, di, bs, tk, batch, sq, sk) in configs {
             let _ = dm;
-            let q: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nq, sq, dh], Distribution::Normal(0.0, 1.0), &device);
-            let k: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
-            let v: Tensor<B, 4> = Tensor::<B, 4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
+            let q: Tensor<4> = Tensor::<4>::random([batch, nq, sq, dh], Distribution::Normal(0.0, 1.0), &device);
+            let k: Tensor<4> = Tensor::<4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
+            let v: Tensor<4> = Tensor::<4>::random([batch, nk, sk, dh], Distribution::Normal(0.0, 1.0), &device);
             let nb = sk.div_ceil(bs);
             let bi_data: Vec<i32> = (0..(batch * nk * sq * tk) as i32)
                 .map(|i| (i * tk as i32 + i / (sq as i32 * tk as i32)) % (nb as i32 * tk as i32) / tk as i32)
                 .collect();
-            let bi: Tensor<B, 4, Int> = Tensor::<B, 4, Int>::from_data(TensorData::new(bi_data, [batch, nk, sq, tk]), &device).reshape([batch, nk, sq, tk]);
+            let bi: Tensor<4, Int> = Tensor::<4, Int>::from_data(TensorData::new(bi_data, [batch, nk, sq, tk]), &device).reshape([batch, nk, sq, tk]);
             let scale = (di as f64).sqrt();
             for _ in 0..10 {
                 let (o, _) = sparse_attn_cuda(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, nk, nq, false).unwrap();
@@ -249,17 +251,17 @@ mod tests {
     #[ignore]
     fn final_bench() {
         type B = Cuda;
-        let device = Default::default();
+        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
         let (b2, hq2, hkv2, s2, d2, topk2, bs2) = (4usize, 32, 8, 2048, 64, 16, 32);
         let scale2 = d2 as f64;
-        let q2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hq2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
-        let k2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
-        let v2: Tensor<B, 4> = Tensor::<B, 4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let q2: Tensor<4> = Tensor::<4>::random([b2, hq2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let k2: Tensor<4> = Tensor::<4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
+        let v2: Tensor<4> = Tensor::<4>::random([b2, hkv2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
         let nb = s2 / bs2;
         let bi_data: Vec<i32> = (0..(b2 * hkv2 * s2 * topk2) as i32)
             .map(|i| (i * topk2 as i32 + i / (s2 as i32 * topk2 as i32)) % (nb as i32 * topk2 as i32) / topk2 as i32)
             .collect();
-        let bi2: Tensor<B, 4, Int> = Tensor::<B, 4, Int>::from_data(TensorData::new(bi_data, [b2, hkv2, s2, topk2]), &device).reshape([b2, hkv2, s2, topk2]);
+        let bi2: Tensor<4, Int> = Tensor::<4, Int>::from_data(TensorData::new(bi_data, [b2, hkv2, s2, topk2]), &device).reshape([b2, hkv2, s2, topk2]);
         q2.clone().to_data();
         for _ in 0..5 { let _ = sparse_attn_cuda(q2.clone(), k2.clone(), v2.clone(), bi2.clone(), scale2, bs2, hkv2, hq2, false); }
         let t0 = std::time::Instant::now();
@@ -273,7 +275,7 @@ mod tests {
     #[test]
     fn kernel_matches_batched_gqa() {
         type B = Cuda;
-        let device = Default::default();
+        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
         let b = 2;
         let hq = 8;
         let hkv = 2;
@@ -283,12 +285,12 @@ mod tests {
         let bs = 8;
         let scale = d as f64;
 
-        let q: Tensor<B, 4> =
-            Tensor::<B, 4>::random([b, hq, s, d], Distribution::Normal(0.0, 1.0), &device);
-        let k: Tensor<B, 4> =
-            Tensor::<B, 4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &device);
-        let v: Tensor<B, 4> =
-            Tensor::<B, 4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &device);
+        let q: Tensor<4> =
+            Tensor::<4>::random([b, hq, s, d], Distribution::Normal(0.0, 1.0), &device);
+        let k: Tensor<4> =
+            Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &device);
+        let v: Tensor<4> =
+            Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &device);
         let nblocks = s / bs;
         let bi_data: Vec<i32> = (0..(b * hkv * s * topk) as i32)
             .map(|i| {
@@ -296,8 +298,8 @@ mod tests {
                 (i * topk as i32 + i / (s as i32 * topk as i32)) % n / topk as i32
             })
             .collect();
-        let bi: Tensor<B, 4, Int> =
-            Tensor::<B, 4, Int>::from_data(TensorData::new(bi_data, [b, hkv, s, topk]), &device)
+        let bi: Tensor<4, Int> =
+            Tensor::<4, Int>::from_data(TensorData::new(bi_data, [b, hkv, s, topk]), &device)
                 .reshape([b, hkv, s, topk]);
 
         let (o_ref, ba_ref) = sparse_attn_batched_gqa(
@@ -311,21 +313,11 @@ mod tests {
             hq,
             false,
         );
-        let (o_k, ba_k) = sparse_attn_cuda(
-            q.clone(),
-            k.clone(),
-            v.clone(),
-            bi.clone(),
-            scale,
-            bs,
-            hkv,
-            hq,
-            false,
-        )
-        .expect("kernel should run");
+        let (o_k, ba_k) = sparse_attn_cuda(q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, hkv, hq, false)
+            .expect("kernel should run");
 
-        let o_diff = (o_ref.clone() - o_k.clone()).abs().max().into_scalar();
-        let ba_diff = (ba_ref.clone() - ba_k.clone()).abs().max().into_scalar();
+        let o_diff = (o_ref.clone() - o_k.clone()).abs().max().into_scalar::<f32>();
+        let ba_diff = (ba_ref.clone() - ba_k.clone()).abs().max().into_scalar::<f32>();
         assert!(o_diff < 1e-3, "out max diff {o_diff}");
         assert!(ba_diff < 1e-3, "ba max diff {ba_diff}");
     }
