@@ -7,6 +7,8 @@ pub mod index_branch;
 pub mod kernel;
 pub mod loss;
 pub mod module;
+#[cfg(feature = "cuda")]
+pub mod sparse_kernel;
 pub mod topk;
 
 pub use attention::softmax;

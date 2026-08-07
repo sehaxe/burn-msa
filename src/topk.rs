@@ -9,7 +9,12 @@ use burn::tensor::{Int, Tensor};
 /// poisoning the CUDA context (subsequent kernels fail with
 /// CUDA_ERROR_ILLEGAL_ADDRESS). Host backends (ndarray) keep `topk_with_indices`
 /// since they implement no `argtopk`.
-fn argtopk3<B: Backend>(x: Tensor<B, 3>, k: usize, dim: usize, device: &B::Device) -> Tensor<B, 3, Int> {
+fn argtopk3<B: Backend>(
+    x: Tensor<B, 3>,
+    k: usize,
+    dim: usize,
+    device: &B::Device,
+) -> Tensor<B, 3, Int> {
     if B::name(device).contains("cubecl") {
         x.argtopk(k, dim)
     } else {

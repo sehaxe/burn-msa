@@ -13,7 +13,7 @@ readme = "README.md"
 [features]
 default = ["std"]
 std = ["burn/std", "burn-tensor/std"]
-cuda = ["dep:burn-cuda"]
+cuda = ["dep:burn-cuda", "dep:burn-cubecl", "dep:cubecl"]
 cubecl = ["dep:cubecl"]
 serde = ["dep:serde"]
 
@@ -23,6 +23,7 @@ burn-nn = "0.21"
 burn-tensor = "0.21"
 burn-rope = "0.2"
 burn-cuda = { version = "0.21", optional = true, default-features = false }
+burn-cubecl = { version = "0.21", optional = true }
 cubecl = { version = "0.10", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 

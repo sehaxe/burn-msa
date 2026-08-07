@@ -61,17 +61,50 @@ impl<B: Backend> SparseAttention<B> {
         v: Tensor<B, 3>,
         block_indices: Tensor<B, 4, Int>,
     ) -> (Tensor<B, 3>, Tensor<B, 4>) {
-        let (out_4d, block_attn) = sparse_attn_batched_gqa(
-            Self::to_4d(q, self.cfg.n_heads_q, self.cfg.d_head),
-            Self::to_4d(k, self.cfg.n_heads_kv, self.cfg.d_head),
-            Self::to_4d(v, self.cfg.n_heads_kv, self.cfg.d_head),
-            block_indices,
-            (self.cfg.d_head as f64).sqrt(),
-            self.cfg.block_size,
-            self.cfg.n_heads_kv,
-            self.cfg.n_heads_q,
-            self.cfg.causal,
-        );
+        let (out_4d, block_attn) = {
+            #[cfg(feature = "cuda")]
+            {
+                if let Some(res) = crate::sparse_kernel::sparse_attn_cuda(
+                    Self::to_4d(q.clone(), self.cfg.n_heads_q, self.cfg.d_head),
+                    Self::to_4d(k.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
+                    Self::to_4d(v.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
+                    block_indices.clone(),
+                    (self.cfg.d_head as f64).sqrt(),
+                    self.cfg.block_size,
+                    self.cfg.n_heads_kv,
+                    self.cfg.n_heads_q,
+                    self.cfg.causal,
+                ) {
+                    res
+                } else {
+                    sparse_attn_batched_gqa(
+                        Self::to_4d(q, self.cfg.n_heads_q, self.cfg.d_head),
+                        Self::to_4d(k, self.cfg.n_heads_kv, self.cfg.d_head),
+                        Self::to_4d(v, self.cfg.n_heads_kv, self.cfg.d_head),
+                        block_indices,
+                        (self.cfg.d_head as f64).sqrt(),
+                        self.cfg.block_size,
+                        self.cfg.n_heads_kv,
+                        self.cfg.n_heads_q,
+                        self.cfg.causal,
+                    )
+                }
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                sparse_attn_batched_gqa(
+                    Self::to_4d(q, self.cfg.n_heads_q, self.cfg.d_head),
+                    Self::to_4d(k, self.cfg.n_heads_kv, self.cfg.d_head),
+                    Self::to_4d(v, self.cfg.n_heads_kv, self.cfg.d_head),
+                    block_indices,
+                    (self.cfg.d_head as f64).sqrt(),
+                    self.cfg.block_size,
+                    self.cfg.n_heads_kv,
+                    self.cfg.n_heads_q,
+                    self.cfg.causal,
+                )
+            }
+        };
         let [b, _, s, _] = out_4d.dims();
         let out_3d =
             out_4d
@@ -175,7 +208,8 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
     let offsets = Tensor::<B, 1, Int>::arange(0..block_size as i64, &device)
         .reshape::<5, _>([1, 1, 1, 1, block_size]);
 
-    let all_idx = block_indices.clone()
+    let all_idx = block_indices
+        .clone()
         .mul_scalar(block_size as i64)
         .unsqueeze_dim::<5>(4)
         .add(offsets)
@@ -231,7 +265,9 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
 
     // Mask non-attended blocks: scores × attended + (1-attended)·(-inf).
     let m = mask.float();
-    scores = scores.mul(m.clone()).add(m.neg().add_scalar(1.0).mul_scalar(crate::NEG_INF_SAFE));
+    scores = scores
+        .mul(m.clone())
+        .add(m.neg().add_scalar(1.0).mul_scalar(crate::NEG_INF_SAFE));
 
     let attn = softmax::<B, 5>(scores, 4); // [B, kv, qpkv, S, S]
 
@@ -376,7 +412,8 @@ mod tests {
         let d_head = 8;
 
         for &seq_q in [1usize, 2, 4, 7].iter() {
-            for &seq_kv in [4usize, 8, 12, 16].iter() {// multiples of block_size=4
+            for &seq_kv in [4usize, 8, 12, 16].iter() {
+                // multiples of block_size=4
                 for &n_heads_kv in [1usize, 2].iter() {
                     for &topk in [1usize, 3].iter() {
                         let n_heads_q = n_heads_kv * 2;
