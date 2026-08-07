@@ -13,23 +13,22 @@ readme = "README.md"
 [features]
 default = ["std"]
 std = ["burn/std", "burn-tensor/std"]
-cuda = ["dep:burn-cuda", "dep:burn-cubecl", "dep:cubecl"]
+cuda = ["dep:burn-cuda", "dep:burn-cubecl", "dep:cubecl", "burn/cuda", "burn-tensor/cuda"]
 cubecl = ["dep:cubecl"]
 serde = ["dep:serde"]
 
 [dependencies]
 burn = { version = "0.22.0-pre.1", default-features = false, features = ["std", "extension"] }
-burn-nn = "0.22.0-pre.1"
-burn-tensor = "0.22.0-pre.1"
+burn-nn = { version = "0.22.0-pre.1", default-features = false }
+burn-tensor = { version = "0.22.0-pre.1", default-features = false }
 burn-rope = { path = "../burn-rope" }
 burn-cuda = { version = "0.22.0-pre.1", optional = true, default-features = false }
-burn-cubecl = { version = "0.22.0-pre.1", optional = true }
+burn-cubecl = { version = "0.22.0-pre.1", optional = true, default-features = false }
 cubecl = { version = "0.11.0-pre.1", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
 burn-ndarray = { version = "0.22.0-pre.1", features = ["blas-openblas"] }
-burn-dispatch = { version = "0.22.0-pre.1", features = ["cuda"] }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,5 +1,6 @@
-#![allow(missing_docs, non_snake_case, dead_code, unused_imports)]
 #![cfg(feature = "cuda")]
+#![allow(missing_docs, non_snake_case, dead_code, unused_imports)]
+
 use burn::tensor::{Distribution, Tensor};
 use burn_cubecl::CubeBackend;
 use burn_msa::{MsaConfig, MsaModule};

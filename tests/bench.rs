@@ -1,5 +1,5 @@
 #![allow(missing_docs)]
-use burn::tensor::{Distribution, Int, Tensor};
+use burn::tensor::{Device, Distribution, Int, Tensor};
 use burn_msa::{softmax, sparse_attn_batched_gqa, MsaConfig, MsaModule};
 use std::time::Instant;
 
@@ -56,11 +56,11 @@ fn bench_cuda() {
 }
 
 #[allow(clippy::needless_range_loop)]
-fn run_backend<B: burn::tensor::backend::Backend>(label: &str)
+fn run_backend<B: burn::backend::Backend>(label: &str)
 where
     B::Device: Clone + Default,
 {
-    let dev = B::Device::default();
+    let dev = Device::default();
     println!("\n{:=^80}", "");
     println!("  BURN-MSA BENCHMARKS - {label}");
     println!("{:=^80}", "");
@@ -93,15 +93,15 @@ where
         let c = cfg(dm, nq, nk, 64, 8, 64);
         let runs = if sq <= 8 { 50 } else { 20 };
 
-        let m = MsaModule::<B>::new(&c, &dev);
-        let q = Tensor::<B, 3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv = Tensor::<B, 3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m = MsaModule::new(&c, &dev);
+        let q = Tensor::<3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv = Tensor::<3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
 
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_sp = time_it(runs, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
 
         let (qp, kp, vp) = {
@@ -115,7 +115,7 @@ where
         let t_de = time_it(runs / 2, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
 
         println!(
@@ -139,9 +139,9 @@ where
     );
     let c512 = cfg(512, 8, 2, 64, 8, 64);
     for &sk in &[1024usize, 2048, 4096, 8192, 16384] {
-        let m = MsaModule::<B>::new(&c512, &dev);
-        let q = Tensor::<B, 3>::random([1, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
-        let kv = Tensor::<B, 3>::random([1, sk, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let m = MsaModule::new(&c512, &dev);
+        let q = Tensor::<3>::random([1, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let kv = Tensor::<3>::random([1, sk, 512], Distribution::Normal(0.0, 1.0), &dev);
         let (qp, kp, vp) = {
             let a = &m.attention;
             (
@@ -153,12 +153,12 @@ where
         let t_de = time_it(3, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
 
-        let m2 = MsaModule::<B>::new(&c512, &dev);
+        let m2 = MsaModule::new(&c512, &dev);
         let t_sp = time_it(5, move || {
-            let _ = m2.forward_cross(q.clone(), kv.clone());
+            let _ = m2.forward_cross::<B>(q.clone(), kv.clone());
         });
         println!(
             "{:>10} {:>10} {:>12.1} {:>12.1} {:>6.1}x {:>12.0}",
@@ -182,16 +182,16 @@ where
     let dm = 512;
     let sq = 256;
     let sk = 4096;
-    let q = Tensor::<B, 3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-    let kv = Tensor::<B, 3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+    let q = Tensor::<3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+    let kv = Tensor::<3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
     for &bs in &[16usize, 32, 64, 128, 256] {
         let c = cfg(dm, 8, 2, 64, 8, bs);
-        let m = MsaModule::<B>::new(&c, &dev);
+        let m = MsaModule::new(&c, &dev);
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_sp = time_it(10, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
         let (qp, kp, vp) = {
             let a = &m.attention;
@@ -204,7 +204,7 @@ where
         let t_de = time_it(5, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
         println!(
             "{:>12} {:>10} {:>12.1} {:>12.1} {:>6.1}x",
@@ -224,16 +224,16 @@ where
         "{:>8} {:>8} {:>6} {:>12} {:>12} {:>7}",
         "n_q", "n_kv", "ratio", "sparse(us)", "dense(us)", "speedup"
     );
-    let q = Tensor::<B, 3>::random([1, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
-    let kv = Tensor::<B, 3>::random([1, 4096, 512], Distribution::Normal(0.0, 1.0), &dev);
+    let q = Tensor::<3>::random([1, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
+    let kv = Tensor::<3>::random([1, 4096, 512], Distribution::Normal(0.0, 1.0), &dev);
     for &(nq, nk) in &[(4, 1), (4, 2), (8, 1), (8, 2), (8, 4), (16, 2)] {
         let c = cfg(512, nq, nk, 64, 8, 64);
-        let m = MsaModule::<B>::new(&c, &dev);
+        let m = MsaModule::new(&c, &dev);
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_sp = time_it(10, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
         let (qp, kp, vp) = {
             let a = &m.attention;
@@ -246,7 +246,7 @@ where
         let t_de = time_it(5, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
         println!(
             "{:>8} {:>8} {:>5}:1 {:>12.1} {:>12.1} {:>6.1}x",
@@ -269,14 +269,14 @@ where
     );
     for &sk in &[1024usize, 4096, 8192, 16384, 32768, 65536] {
         let c = cfg(512, 8, 2, 64, 8, 64);
-        let m = MsaModule::<B>::new(&c, &dev);
-        let q = Tensor::<B, 3>::random([1, 1, 512], Distribution::Normal(0.0, 1.0), &dev);
-        let kv = Tensor::<B, 3>::random([1, sk, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let m = MsaModule::new(&c, &dev);
+        let q = Tensor::<3>::random([1, 1, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let kv = Tensor::<3>::random([1, sk, 512], Distribution::Normal(0.0, 1.0), &dev);
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_sp = time_it(100, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
         let (qp, kp, vp) = {
             let a = &m.attention;
@@ -289,7 +289,7 @@ where
         let t_de = time_it(50, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
         println!(
             "{:>10} {:>12.1} {:>12.1} {:>6.1}x {:>12.0}",
@@ -316,11 +316,11 @@ where
     let att = tk * bs;
     let runs = 10;
 
-    let q4 = Tensor::<B, 4>::random([1, nq, sq, dh], Distribution::Default, &dev);
-    let k4 = Tensor::<B, 4>::random([1, nk, sk, dh], Distribution::Default, &dev);
-    let v4 = Tensor::<B, 4>::random([1, nk, sk, dh], Distribution::Default, &dev);
+    let q4 = Tensor::<4>::random([1, nq, sq, dh], Distribution::Default, &dev);
+    let k4 = Tensor::<4>::random([1, nk, sk, dh], Distribution::Default, &dev);
+    let v4 = Tensor::<4>::random([1, nk, sk, dh], Distribution::Default, &dev);
     let nb = (sk as f64 / bs as f64).ceil() as usize;
-    let bi = Tensor::<B, 4, Int>::random(
+    let bi = Tensor::<4, Int>::random(
         [1, nk, sq, tk],
         Distribution::Uniform(0.0, (nb - 1) as f64),
         &dev,
@@ -344,7 +344,7 @@ where
         );
     });
 
-    let offsets = Tensor::<B, 1, Int>::arange(0..bs as i64, &dev).reshape::<5, _>([1, 1, 1, 1, bs]);
+    let offsets = Tensor::<1, Int>::arange(0..bs as i64, &dev).reshape::<5, _>([1, 1, 1, 1, bs]);
     let all_idx = bi
         .clone()
         .mul_scalar(bs as i64)
@@ -456,19 +456,19 @@ where
     for &sk in &[1024usize, 4096, 8192, 16384] {
         let c = cfg(dm, 8, 2, 64, 8, 64);
         let sq = 256;
-        let m = MsaModule::<B>::new(&c, &dev);
-        let q = Tensor::<B, 3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
-        let kv = Tensor::<B, 3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let m = MsaModule::new(&c, &dev);
+        let q = Tensor::<3>::random([1, sq, dm], Distribution::Normal(0.0, 1.0), &dev);
+        let kv = Tensor::<3>::random([1, sk, dm], Distribution::Normal(0.0, 1.0), &dev);
         let runs = if sk > 4096 { 5 } else { 10 };
 
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_full = time_it(runs, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
 
-        let idx = Tensor::<B, 4, Int>::random(
+        let idx = Tensor::<4, Int>::random(
             [1, 2, sq, 8],
             Distribution::Uniform(0.0, (sk / 64 - 1) as f64),
             &dev,
@@ -484,7 +484,7 @@ where
         let t_attn = time_it(runs, move || {
             let _ = m
                 .attention
-                .forward_sparse(qp.clone(), kp.clone(), vp.clone(), idx.clone());
+                .forward_sparse::<B>(qp.clone(), kp.clone(), vp.clone(), idx.clone());
         });
         println!(
             "  kv={:<6} total={:.1}us  attn={:.1}us ({:.0}%)  index={:.1}us ({:.0}%)",
@@ -509,11 +509,11 @@ where
     let sq = 256;
     let s = (dh as f64).sqrt();
     for &sk in &[256usize, 1024, 4096] {
-        let q = Tensor::<B, 4>::random([1, nq, sq, dh], Distribution::Default, &dev);
-        let k = Tensor::<B, 4>::random([1, nk, sk, dh], Distribution::Default, &dev);
-        let v = Tensor::<B, 4>::random([1, nk, sk, dh], Distribution::Default, &dev);
+        let q = Tensor::<4>::random([1, nq, sq, dh], Distribution::Default, &dev);
+        let k = Tensor::<4>::random([1, nk, sk, dh], Distribution::Default, &dev);
+        let v = Tensor::<4>::random([1, nk, sk, dh], Distribution::Default, &dev);
         let nb = (sk as f64 / bs as f64).ceil() as usize;
-        let bi = Tensor::<B, 4, Int>::random(
+        let bi = Tensor::<4, Int>::random(
             [1, nk, sq, tk.min(nb)],
             Distribution::Uniform(0.0, (nb - 1).max(1) as f64),
             &dev,
@@ -567,14 +567,14 @@ where
     );
     let c = cfg(512, 8, 2, 64, 8, 64);
     for &batch in &[1usize, 2, 4, 8] {
-        let m = MsaModule::<B>::new(&c, &dev);
-        let q = Tensor::<B, 3>::random([batch, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
-        let kv = Tensor::<B, 3>::random([batch, 4096, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let m = MsaModule::new(&c, &dev);
+        let q = Tensor::<3>::random([batch, 256, 512], Distribution::Normal(0.0, 1.0), &dev);
+        let kv = Tensor::<3>::random([batch, 4096, 512], Distribution::Normal(0.0, 1.0), &dev);
         let m2 = m.clone();
         let q2 = q.clone();
         let kv2 = kv.clone();
         let t_sp = time_it(if batch <= 2 { 10 } else { 5 }, move || {
-            let _ = m2.forward_cross(q2.clone(), kv2.clone());
+            let _ = m2.forward_cross::<B>(q2.clone(), kv2.clone());
         });
         let (qp, kp, vp) = {
             let a = &m.attention;
@@ -587,7 +587,7 @@ where
         let t_de = time_it(3, move || {
             let _ = m
                 .attention
-                .forward_dense(qp.clone(), kp.clone(), vp.clone());
+                .forward_dense::<B>(qp.clone(), kp.clone(), vp.clone());
         });
         println!(
             "{:>8} {:>12.4} {:>12.4} {:>6.1}x",

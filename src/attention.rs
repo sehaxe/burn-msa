@@ -1,22 +1,23 @@
 use burn::module::Module;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::tensor::activation;
-use burn::tensor::backend::Backend;
-use burn::tensor::{Int, Tensor};
+use burn::backend::Backend;
+use burn::tensor::{Device, Int, Tensor};
 
 use crate::config::MsaConfig;
 
 #[derive(Module, Debug)]
-pub struct SparseAttention<B: Backend> {
-    pub q_proj: Linear<B>,
-    pub k_proj: Linear<B>,
-    pub v_proj: Linear<B>,
-    pub out_proj: Linear<B>,
+pub struct SparseAttention {
+    pub q_proj: Linear,
+    pub k_proj: Linear,
+    pub v_proj: Linear,
+    pub out_proj: Linear,
+    #[module(skip)]
     pub cfg: MsaConfig,
 }
 
-impl<B: Backend> SparseAttention<B> {
-    pub fn new(cfg: &MsaConfig, device: &B::Device) -> Self {
+impl SparseAttention {
+    pub fn new(cfg: &MsaConfig, device: &Device) -> Self {
         Self {
             q_proj: LinearConfig::new(cfg.d_model, cfg.n_heads_q * cfg.d_head)
                 .with_bias(false)
@@ -38,29 +39,29 @@ impl<B: Backend> SparseAttention<B> {
         }
     }
 
-    fn to_4d(t: Tensor<B, 3>, n_heads: usize, d_head: usize) -> Tensor<B, 4> {
+    fn to_4d(t: Tensor<3>, n_heads: usize, d_head: usize) -> Tensor<4> {
         let [batch, seq, _] = t.dims();
         t.reshape::<4, _>([batch, seq, n_heads, d_head])
             .swap_dims(1, 2)
     }
 
-    pub fn forward_sparse(
+    pub fn forward_sparse<B: Backend>(
         &self,
-        q: Tensor<B, 3>,
-        k: Tensor<B, 3>,
-        v: Tensor<B, 3>,
-        block_indices: Tensor<B, 4, Int>,
-    ) -> Tensor<B, 3> {
-        self.forward_sparse_with_weights(q, k, v, block_indices).0
+        q: Tensor<3>,
+        k: Tensor<3>,
+        v: Tensor<3>,
+        block_indices: Tensor<4, Int>,
+    ) -> Tensor<3> {
+        self.forward_sparse_with_weights::<B>(q, k, v, block_indices).0
     }
 
-    pub fn forward_sparse_with_weights(
+    pub fn forward_sparse_with_weights<B: Backend>(
         &self,
-        q: Tensor<B, 3>,
-        k: Tensor<B, 3>,
-        v: Tensor<B, 3>,
-        block_indices: Tensor<B, 4, Int>,
-    ) -> (Tensor<B, 3>, Tensor<B, 4>) {
+        q: Tensor<3>,
+        k: Tensor<3>,
+        v: Tensor<3>,
+        block_indices: Tensor<4, Int>,
+    ) -> (Tensor<3>, Tensor<4>) {
         let (out_4d, block_attn) = {
             #[cfg(feature = "cuda")]
             {
@@ -113,7 +114,7 @@ impl<B: Backend> SparseAttention<B> {
         (self.out_proj.forward(out_3d), block_attn)
     }
 
-    pub fn forward_dense(&self, q: Tensor<B, 3>, k: Tensor<B, 3>, v: Tensor<B, 3>) -> Tensor<B, 3> {
+    pub fn forward_dense<B: Backend>(&self, q: Tensor<3>, k: Tensor<3>, v: Tensor<3>) -> Tensor<3> {
         let cfg = &self.cfg;
         let d_head = cfg.d_head;
         let n_heads_q = cfg.n_heads_q;
@@ -132,7 +133,7 @@ impl<B: Backend> SparseAttention<B> {
             let k_exp = k_4d.repeat(&[1, q_per_kv, 1, 1]);
             let s = q_4d.matmul(k_exp.swap_dims(2, 3)).div_scalar(scale);
             let v_exp = v_4d.repeat(&[1, q_per_kv, 1, 1]);
-            let scores = causal_mask_4d::<B>(s, seq_q, seq_kv, cfg.causal);
+            let scores = causal_mask_4d(s, seq_q, seq_kv, cfg.causal);
             let attn = softmax(scores, 3);
             let out_4d = attn.matmul(v_exp);
             let [b, _, s, _] = out_4d.dims();
@@ -142,7 +143,7 @@ impl<B: Backend> SparseAttention<B> {
             self.out_proj.forward(out_3d)
         } else {
             let s = q_4d.matmul(k_4d.swap_dims(2, 3)).div_scalar(scale);
-            let scores = causal_mask_4d::<B>(s, seq_q, seq_kv, cfg.causal);
+            let scores = causal_mask_4d(s, seq_q, seq_kv, cfg.causal);
             let attn = softmax(scores, 3);
             let out_4d = attn.matmul(v_4d);
             let [b, _, s, _] = out_4d.dims();
@@ -154,20 +155,20 @@ impl<B: Backend> SparseAttention<B> {
     }
 }
 
-fn causal_mask_4d<B: Backend>(
-    scores: Tensor<B, 4>,
+fn causal_mask_4d(
+    scores: Tensor<4>,
     seq_q: usize,
     seq_kv: usize,
     causal: bool,
-) -> Tensor<B, 4> {
+) -> Tensor<4> {
     if !causal || seq_q <= 1 {
         return scores;
     }
     let device = scores.device();
     let q_pos =
-        Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
+        Tensor::<1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
     let kv_pos =
-        Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device).reshape::<4, _>([1, 1, 1, seq_kv]);
+        Tensor::<1, Int>::arange(0..seq_kv as i64, &device).reshape::<4, _>([1, 1, 1, seq_kv]);
     scores.add(
         kv_pos
             .greater(q_pos)
@@ -185,17 +186,17 @@ fn causal_mask_4d<B: Backend>(
 ///
 /// Returns (output [batch, n_heads_q, seq_q, d_head], block_attn [batch, n_heads_kv, seq_q, topk]).
 #[allow(clippy::too_many_arguments)]
-pub fn sparse_attn_batched_gqa<B: Backend>(
-    q: Tensor<B, 4>,
-    k: Tensor<B, 4>,
-    v: Tensor<B, 4>,
-    block_indices: Tensor<B, 4, Int>,
+pub fn sparse_attn_batched_gqa(
+    q: Tensor<4>,
+    k: Tensor<4>,
+    v: Tensor<4>,
+    block_indices: Tensor<4, Int>,
     scale: f64,
     block_size: usize,
     n_heads_kv: usize,
     n_heads_q: usize,
     causal: bool,
-) -> (Tensor<B, 4>, Tensor<B, 4>) {
+) -> (Tensor<4>, Tensor<4>) {
     let batch = q.dims()[0];
     let seq_q = q.dims()[2];
     let d_head = q.dims()[3];
@@ -205,7 +206,7 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
     let attended = topk * block_size;
     let device = q.device();
 
-    let offsets = Tensor::<B, 1, Int>::arange(0..block_size as i64, &device)
+    let offsets = Tensor::<1, Int>::arange(0..block_size as i64, &device)
         .reshape::<5, _>([1, 1, 1, 1, block_size]);
 
     let all_idx = block_indices
@@ -226,14 +227,14 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
     // OOB/duplicate problem of token-level indices when seq_kv is not a
     // multiple of block_size.
     let n_blocks = seq_kv.div_ceil(block_size);
-    let block_mask = Tensor::<B, 4, Int>::zeros([batch, n_heads_kv, seq_q, n_blocks], &device)
+    let block_mask = Tensor::<4, Int>::zeros([batch, n_heads_kv, seq_q, n_blocks], &device)
         .scatter(
             3,
             block_indices,
-            Tensor::<B, 4, Int>::ones([batch, n_heads_kv, seq_q, topk], &device),
+            Tensor::<4, Int>::ones([batch, n_heads_kv, seq_q, topk], &device),
             burn::tensor::IndexingUpdateOp::Add,
         ); // [B, kv, S, n_blocks] — 1 at selected blocks
-    let block_of_token = Tensor::<B, 1, Int>::arange(0..seq_kv as i64, &device)
+    let block_of_token = Tensor::<1, Int>::arange(0..seq_kv as i64, &device)
         .div_scalar(block_size as i64)
         .reshape::<3, _>([1, 1, seq_kv])
         .expand([batch, n_heads_kv, seq_q, seq_kv]); // [B, kv, S, seq]
@@ -252,7 +253,7 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
 
     if causal {
         let q_pos =
-            Tensor::<B, 1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
+            Tensor::<1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
         scores = scores.add(
             all_idx
                 .clone()
@@ -269,7 +270,7 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
         .mul(m.clone())
         .add(m.neg().add_scalar(1.0).mul_scalar(crate::NEG_INF_SAFE));
 
-    let attn = softmax::<B, 5>(scores, 4); // [B, kv, qpkv, S, S]
+    let attn = softmax::<5>(scores, 4); // [B, kv, qpkv, S, S]
 
     let v_rep = v
         .reshape::<5, _>([batch, n_heads_kv, 1, seq_kv, d_head])
@@ -302,7 +303,7 @@ pub fn sparse_attn_batched_gqa<B: Backend>(
 }
 
 #[inline]
-pub fn softmax<B: Backend, const D: usize>(t: Tensor<B, D>, dim: usize) -> Tensor<B, D> {
+pub fn softmax<const D: usize>(t: Tensor<D>, dim: usize) -> Tensor<D> {
     activation::softmax(t, dim)
 }
 
@@ -310,13 +311,14 @@ pub fn softmax<B: Backend, const D: usize>(t: Tensor<B, D>, dim: usize) -> Tenso
 mod tests {
     use super::*;
     use burn::tensor::{Distribution, TensorData};
-    use burn_ndarray::{NdArray, NdArrayDevice};
+    use burn_ndarray::NdArray;
+use burn::tensor::Device;
 
-    fn device() -> NdArrayDevice {
-        NdArrayDevice::default()
+    fn device() -> Device {
+        Device::default()
     }
 
-    fn extract_f32(t: Tensor<NdArray, 4>) -> Vec<f32> {
+    fn extract_f32(t: Tensor<4>) -> Vec<f32> {
         t.into_data()
             .bytes
             .chunks_exact(4)
@@ -326,15 +328,15 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     fn sparse_attn_per_token<B: Backend>(
-        q: Tensor<B, 4>,
-        k: Tensor<B, 4>,
-        v: Tensor<B, 4>,
-        block_indices: Tensor<B, 4, Int>,
+        q: Tensor<4>,
+        k: Tensor<4>,
+        v: Tensor<4>,
+        block_indices: Tensor<4, Int>,
         scale: f64,
         block_size: usize,
         n_heads_kv: usize,
         n_heads_q: usize,
-    ) -> (Tensor<B, 4>, Tensor<B, 4>) {
+    ) -> (Tensor<4>, Tensor<4>) {
         let batch = q.dims()[0];
         let seq_q = q.dims()[2];
         let d_head = q.dims()[3];
@@ -343,7 +345,7 @@ mod tests {
         let topk = block_indices.dims()[3];
         let attended = topk * block_size;
 
-        let offsets_5d = Tensor::<B, 1, Int>::arange(0..block_size as i64, &q.device())
+        let offsets_5d = Tensor::<1, Int>::arange(0..block_size as i64, &q.device())
             .reshape::<5, _>([1, 1, 1, 1, block_size]);
 
         let mut out_rows = Vec::with_capacity(n_heads_kv);
@@ -379,7 +381,7 @@ mod tests {
                 ]);
 
                 let scores = q_t.matmul(k_sel.swap_dims(2, 3)).div_scalar(scale);
-                let attn_n = softmax_4d(scores, 3);
+                let attn_n = softmax_4d::<B>(scores, 3);
 
                 let aw = attn_n
                     .clone()
@@ -399,7 +401,7 @@ mod tests {
         (Tensor::cat(out_rows, 1), block_attn)
     }
 
-    fn softmax_4d<B: Backend>(t: Tensor<B, 4>, dim: usize) -> Tensor<B, 4> {
+    fn softmax_4d<B: Backend>(t: Tensor<4>, dim: usize) -> Tensor<4> {
         let mx = t.clone().max_dim(dim);
         let shifted = t.sub(mx);
         let ex = shifted.exp();
@@ -421,17 +423,17 @@ mod tests {
                         let scale = (d_head as f64).sqrt();
                         let batch = 1;
 
-                        let q = Tensor::<NdArray, 4>::random(
+                        let q = Tensor::<4>::random(
                             [batch, n_heads_q, seq_q, d_head],
                             Distribution::Normal(0.0, 1.0),
                             &device(),
                         );
-                        let k = Tensor::<NdArray, 4>::random(
+                        let k = Tensor::<4>::random(
                             [batch, n_heads_kv, seq_kv, d_head],
                             Distribution::Normal(0.0, 1.0),
                             &device(),
                         );
-                        let v = Tensor::<NdArray, 4>::random(
+                        let v = Tensor::<4>::random(
                             [batch, n_heads_kv, seq_kv, d_head],
                             Distribution::Normal(0.0, 1.0),
                             &device(),
@@ -443,12 +445,12 @@ mod tests {
                             .flat_map(|_| (0..topk_actual as i64).collect::<Vec<_>>())
                             .collect();
                         let idx_data: Vec<i64> = per_group.repeat(n_heads_kv);
-                        let bi = Tensor::<NdArray, 4, Int>::from_data(
+                        let bi = Tensor::<4, Int>::from_data(
                             TensorData::new(idx_data, [batch, n_heads_kv, seq_q, topk_actual]),
                             &device(),
                         );
 
-                        let (ref_out, _) = sparse_attn_per_token(
+                        let (ref_out, _) = sparse_attn_per_token::<NdArray>(
                             q.clone(),
                             k.clone(),
                             v.clone(),

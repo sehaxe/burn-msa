@@ -109,7 +109,7 @@ impl MsaModule {
         };
         let (output, block_attn) =
             self.attention
-                .forward_sparse_with_weights(q, k, v, block_indices.clone());
+                .forward_sparse_with_weights::<B>(q, k, v, block_indices.clone());
 
         let kl_loss = if cfg.use_kl_loss {
             KlAlignmentLoss

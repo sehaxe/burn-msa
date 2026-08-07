@@ -212,7 +212,7 @@ mod tests {
     #[ignore]
     fn pt_compare_bench() {
         type B = Cuda;
-        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
+        let device = Device::default();
         let configs: &[(&str, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)] = &[
             ("small", 128, 4, 2, 32, 16, 32, 4, 1, 256, 256),
             ("med", 256, 8, 2, 32, 32, 64, 4, 1, 256, 1024),
@@ -251,7 +251,7 @@ mod tests {
     #[ignore]
     fn final_bench() {
         type B = Cuda;
-        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
+        let device = Device::default();
         let (b2, hq2, hkv2, s2, d2, topk2, bs2) = (4usize, 32, 8, 2048, 64, 16, 32);
         let scale2 = d2 as f64;
         let q2: Tensor<4> = Tensor::<4>::random([b2, hq2, s2, d2], Distribution::Normal(0.0, 1.0), &device);
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn kernel_matches_batched_gqa() {
         type B = Cuda;
-        let device = Device::new(burn_dispatch::DispatchDevice::Cuda(Default::default()));
+        let device = Device::default();
         let b = 2;
         let hq = 8;
         let hkv = 2;

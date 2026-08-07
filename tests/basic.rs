@@ -1,5 +1,5 @@
 use burn::module::Module;
-use burn::tensor::{Int, Tensor, TensorData};
+use burn::tensor::{Device, Int, Tensor, TensorData};
 use burn_msa::{
     IndexBranch, KlAlignmentLoss, MsaCache, MsaConfig, MsaModule, SparseAttention, TopKSelector,
 };
@@ -7,8 +7,8 @@ use burn_ndarray::NdArray;
 use burn_ndarray::NdArrayDevice;
 
 type B = NdArray;
-fn dvc() -> NdArrayDevice {
-    NdArrayDevice::default()
+fn dvc() -> Device {
+    Device::default()
 }
 
 fn cfg_small() -> MsaConfig {
@@ -57,8 +57,8 @@ fn config_defaults() {
 
 #[test]
 fn index_branch_shapes() {
-    let ib = IndexBranch::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let ib = IndexBranch::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [2, 8, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
@@ -70,13 +70,13 @@ fn index_branch_shapes() {
 
 #[test]
 fn index_branch_block_scores() {
-    let ib = IndexBranch::<B>::new(&cfg_small(), &dvc());
-    let q = Tensor::<B, 3>::random(
+    let ib = IndexBranch::new(&cfg_small(), &dvc());
+    let q = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [1, 10, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
@@ -89,30 +89,30 @@ fn index_branch_block_scores() {
 #[test]
 fn topk_shapes() {
     let sel = TopKSelector::new(3, 4, false);
-    let s = Tensor::<B, 4>::random(
+    let s = Tensor::<4>::random(
         [1, 2, 4, 8],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(sel.select(s).dims(), [1, 2, 4, 3]);
+    assert_eq!(sel.select::<B>(s).dims(), [1, 2, 4, 3]);
 
-    let s = Tensor::<B, 4>::random(
+    let s = Tensor::<4>::random(
         [1, 2, 2, 5],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(sel.select(s).dims(), [1, 2, 2, 3]);
+    assert_eq!(sel.select::<B>(s).dims(), [1, 2, 2, 3]);
 }
 
 #[test]
 fn topk_force_local() {
     let sel = TopKSelector::new(3, 4, true);
-    let s = Tensor::<B, 4>::random(
+    let s = Tensor::<4>::random(
         [1, 1, 8, 4],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let idx = sel.select(s);
+    let idx = sel.select::<B>(s);
     let td = idx.into_data();
     let vals: Vec<i64> = td
         .bytes
@@ -133,18 +133,18 @@ fn topk_force_local() {
 #[test]
 fn topk_single_row() {
     let sel = TopKSelector::new(2, 4, true);
-    let s = Tensor::<B, 4>::random(
+    let s = Tensor::<4>::random(
         [1, 1, 1, 4],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let _ = sel.select(s);
+    let _ = sel.select::<B>(s);
 }
 
 #[test]
 fn dense_forward() {
-    let attn = SparseAttention::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let attn = SparseAttention::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
@@ -155,18 +155,18 @@ fn dense_forward() {
         let vp = attn.v_proj.forward(x);
         (qp, kp, vp)
     };
-    assert_eq!(attn.forward_dense(q, k, v).dims(), [1, 4, 32]);
+    assert_eq!(attn.forward_dense::<B>(q, k, v).dims(), [1, 4, 32]);
 }
 
 #[test]
 fn sparse_forward() {
-    let attn = SparseAttention::<B>::new(&cfg_small(), &dvc());
-    let q = Tensor::<B, 3>::random(
+    let attn = SparseAttention::new(&cfg_small(), &dvc());
+    let q = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [1, 8, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
@@ -177,66 +177,66 @@ fn sparse_forward() {
         let vp = attn.v_proj.forward(kv);
         (qp, kp, vp)
     };
-    let idx = Tensor::<B, 4, Int>::from_data(
+    let idx = Tensor::<4, Int>::from_data(
         TensorData::new(
             vec![0i64, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
             [1, 2, 4, 2],
         ),
         &dvc(),
     );
-    assert_eq!(attn.forward_sparse(qp, kp, vp, idx).dims(), [1, 4, 32]);
+    assert_eq!(attn.forward_sparse::<B>(qp, kp, vp, idx).dims(), [1, 4, 32]);
 }
 
 #[test]
 fn module_self_attn() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let result = m.forward(x);
+    let result = m.forward::<B>(x);
     assert_eq!(result.output.dims(), [1, 4, 32]);
     assert!(result.kl_loss.is_none());
 }
 
 #[test]
 fn module_cross_attn() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let q = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let q = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [1, 8, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let result = m.forward_cross(q, kv);
+    let result = m.forward_cross::<B>(q, kv);
     assert_eq!(result.output.dims(), [1, 4, 32]);
 }
 
 #[test]
 fn module_dense_forward() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 4, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(m.forward_dense(x.clone(), x).dims(), [1, 4, 32]);
+    assert_eq!(m.forward_dense::<B>(x.clone(), x).dims(), [1, 4, 32]);
 }
 
 #[test]
 fn no_nan_sparse() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 6, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let td = m.forward(x).output.into_data();
+    let td = m.forward::<B>(x).output.into_data();
     for chunk in td.bytes.chunks_exact(4) {
         assert!(f32::from_le_bytes(chunk.try_into().unwrap()).is_finite());
     }
@@ -244,13 +244,13 @@ fn no_nan_sparse() {
 
 #[test]
 fn no_nan_dense() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 6, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let td = m.forward_dense(x.clone(), x).into_data();
+    let td = m.forward_dense::<B>(x.clone(), x).into_data();
     for chunk in td.bytes.chunks_exact(4) {
         assert!(f32::from_le_bytes(chunk.try_into().unwrap()).is_finite());
     }
@@ -259,106 +259,106 @@ fn no_nan_dense() {
 #[test]
 fn kl_loss() {
     let loss = KlAlignmentLoss;
-    let bs = Tensor::<B, 4>::random(
+    let bs = Tensor::<4>::random(
         [1, 2, 4, 4],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let aw = Tensor::<B, 4>::random(
+    let aw = Tensor::<4>::random(
         [1, 2, 4, 2],
         burn::tensor::Distribution::Uniform(0.0, 1.0),
         &dvc(),
     );
-    let si = Tensor::<B, 4, Int>::from_data(
+    let si = Tensor::<4, Int>::from_data(
         TensorData::new(
             vec![0i64, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1],
             [1, 2, 4, 2],
         ),
         &dvc(),
     );
-    assert_eq!(loss.compute(bs, aw, si).dims(), [1]);
+    assert_eq!(loss.compute::<B>(bs, aw, si).dims(), [1]);
 }
 
 #[test]
 fn cache_ops() {
-    let k = Tensor::<B, 4>::ones([1, 2, 4, 8], &dvc());
-    let v = Tensor::<B, 4>::ones([1, 2, 4, 8], &dvc());
-    let ki = Tensor::<B, 4>::ones([1, 1, 4, 8], &dvc());
+    let k = Tensor::<4>::ones([1, 2, 4, 8], &dvc());
+    let v = Tensor::<4>::ones([1, 2, 4, 8], &dvc());
+    let ki = Tensor::<4>::ones([1, 1, 4, 8], &dvc());
     let cache = MsaCache::new(k, v, ki);
     assert_eq!(cache.k_cache.dims(), [1, 2, 4, 8]);
 
-    let new_k = Tensor::<B, 4>::ones([1, 2, 1, 8], &dvc());
-    let new_v = Tensor::<B, 4>::ones([1, 2, 1, 8], &dvc());
-    let new_ki = Tensor::<B, 4>::ones([1, 1, 1, 8], &dvc());
+    let new_k = Tensor::<4>::ones([1, 2, 1, 8], &dvc());
+    let new_v = Tensor::<4>::ones([1, 2, 1, 8], &dvc());
+    let new_ki = Tensor::<4>::ones([1, 1, 1, 8], &dvc());
     let cache = cache.update(new_k, new_v, new_ki);
     assert_eq!(cache.k_cache.dims(), [1, 2, 5, 8]);
 }
 
 #[test]
 fn edge_single_token() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let x = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let x = Tensor::<3>::random(
         [1, 1, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let td = m.forward(x).output.into_data();
+    let td = m.forward::<B>(x).output.into_data();
     assert!(td.bytes.iter().any(|&b| b != 0));
 }
 
 #[test]
 fn edge_kv_longer() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let q = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let q = Tensor::<3>::random(
         [1, 2, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [1, 16, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(m.forward_cross(q, kv).output.dims(), [1, 2, 32]);
+    assert_eq!(m.forward_cross::<B>(q, kv).output.dims(), [1, 2, 32]);
 }
 
 #[test]
 fn edge_q_longer() {
-    let m = MsaModule::<B>::new(&cfg_small(), &dvc());
-    let q = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&cfg_small(), &dvc());
+    let q = Tensor::<3>::random(
         [1, 16, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [1, 2, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(m.forward_cross(q, kv).output.dims(), [1, 16, 32]);
+    assert_eq!(m.forward_cross::<B>(q, kv).output.dims(), [1, 16, 32]);
 }
 
 #[test]
 fn edge_multi_batch() {
     let c = cfg_small();
-    let m = MsaModule::<B>::new(&c, &dvc());
-    let q = Tensor::<B, 3>::random(
+    let m = MsaModule::new(&c, &dvc());
+    let q = Tensor::<3>::random(
         [3, 8, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    let kv = Tensor::<B, 3>::random(
+    let kv = Tensor::<3>::random(
         [3, 12, 32],
         burn::tensor::Distribution::Normal(0.0, 1.0),
         &dvc(),
     );
-    assert_eq!(m.forward_cross(q, kv).output.dims(), [3, 8, 32]);
+    assert_eq!(m.forward_cross::<B>(q, kv).output.dims(), [3, 8, 32]);
 }
 
 #[test]
 fn serialization_roundtrip() {
     let c = cfg_small();
-    let m1 = MsaModule::<B>::new(&c, &dvc());
+    let m1 = MsaModule::new(&c, &dvc());
     let rec = m1.into_record();
-    let _ = MsaModule::<B>::new(&c, &dvc()).load_record(rec);
+    let _ = MsaModule::new(&c, &dvc()).load_record(rec);
 }
