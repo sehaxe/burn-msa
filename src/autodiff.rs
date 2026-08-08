@@ -48,6 +48,32 @@ where
         let st = &ops.state;
         let d_out = Tensor::from_primitive::<B>(grads.consume::<B>(&ops.node));
 
+        #[cfg(feature = "cuda")]
+        {
+            type CudaBare = burn_cubecl::CubeBackend<cubecl::cuda::CudaRuntime>;
+            if std::any::TypeId::of::<B>() == std::any::TypeId::of::<CudaBare>() {
+                if let Some((dq, dk, dv)) = crate::sparse_kernel::msa_backward_cuda(
+                    &q,
+                    &k,
+                    &v,
+                    &st.block_indices,
+                    st.scale,
+                    st.block_size,
+                    st.n_heads_kv,
+                    st.n_heads_q,
+                    st.causal,
+                    &d_out,
+                ) {
+                    for (i, d) in [dq, dk, dv].into_iter().enumerate() {
+                        if let Some(node) = ops.parents[i].clone() {
+                            grads.register::<B>(node.id, d.try_into_primitive::<B>().unwrap());
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
         let (dq, dk, dv) = sparse_attn_backward_tensor(
             &q,
             &k,
@@ -70,7 +96,7 @@ where
 }
 
 /// Masked-attention backward over the selected blocks (tensor path).
-fn sparse_attn_backward_tensor(
+pub fn sparse_attn_backward_tensor(
     q: &Tensor<4>,
     k: &Tensor<4>,
     v: &Tensor<4>,

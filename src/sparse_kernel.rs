@@ -117,6 +117,212 @@ fn msa_sparse_attn_kernel<F: Float>(
         }
     }
 }
+/// Fused sparse-attention backward. Mirrors the forward kernel (same grid and
+/// score/softmax recompute), then applies the attention-backward formulas:
+/// dq per query (no race), dk/dv accumulated into the selected slots with
+/// atomic fetch_add (multiple queries/positions attend the same key).
+#[cube(launch_unchecked)]
+fn msa_backward_kernel<F: Float>(
+    q: &[F],              // [B, Hq, S, d]
+    k: &[F],              // [B, Hkv, S, d]
+    v: &[F],              // [B, Hkv, S, d]
+    bi: &[i32],           // [B, Hkv, S, topk]
+    dout: &[F],           // [B, Hq, S, d]
+    dq: &mut [F],         // [B, Hq, S, d]
+    dk: &mut [Atomic<F>], // [B, Hkv, S, d]
+    dv: &mut [Atomic<F>], // [B, Hkv, S, d]
+    scale: f32,
+    seq_kv: u32,
+    #[comptime] n_heads_kv: u32,
+    #[comptime] qpkv: u32,
+    #[comptime] d: u32,
+    #[comptime] topk: u32,
+    #[comptime] block_size: u32,
+    #[comptime] attended: u32,
+    #[comptime] causal: bool,
+) {
+    let bh = CUBE_POS_X as usize;
+    let t = CUBE_POS_Y as usize;
+    let qi = UNIT_POS_X as usize;
+    let d = d as usize;
+    let topk = topk as usize;
+    let bs = block_size as usize;
+    let qpkv = qpkv as usize;
+    let n_hkv = n_heads_kv as usize;
+    let skv = seq_kv as usize;
+    let n_att = attended as usize;
+
+    if qi < qpkv {
+        let h_kv = bh % n_hkv;
+        let b = bh / n_hkv;
+        let qflat = (b * (n_hkv * qpkv) + h_kv * qpkv + qi) * skv * d + t * d;
+        let kvflat = (b * n_hkv + h_kv) * skv * d;
+        let birow = (b * n_hkv + h_kv) * skv * topk + t * topk;
+
+        let mut scores = Shared::<[F]>::new_slice(n_att * qpkv);
+        let mut max_s = F::new(0.0_f32);
+        for m in 0..n_att {
+            let blk = m / bs;
+            let off = m % bs;
+            let mut idxi = bi[birow + blk] * (bs as i32) + off as i32;
+            if idxi < 0 {
+                idxi = 0;
+            }
+            if (idxi as u32) >= seq_kv {
+                idxi = (seq_kv - 1) as i32;
+            }
+            let idx = idxi as usize;
+            let mut acc = F::new(0.0_f32);
+            for dd in 0..d {
+                acc += q[qflat + dd] * k[kvflat + idx * d + dd];
+            }
+            let sc = acc * F::cast_from(scale);
+            if causal && idx > t {
+                scores[qi * n_att + m] = F::new(0.0_f32);
+            } else {
+                scores[qi * n_att + m] = sc;
+                if sc > max_s {
+                    max_s = sc;
+                }
+            }
+        }
+        let mut sum = F::new(0.0_f32);
+        for m in 0..n_att {
+            let e = (scores[qi * n_att + m] - max_s).exp();
+            scores[qi * n_att + m] = e;
+            sum += e;
+        }
+        let inv = F::new(1.0_f32) / sum;
+        for m in 0..n_att {
+            scores[qi * n_att + m] = scores[qi * n_att + m] * inv;
+        }
+
+        // backward
+        let mut d_w = Shared::<[F]>::new_slice(n_att * qpkv);
+        let mut wd_sum = F::new(0.0_f32);
+        for m in 0..n_att {
+            let blk = m / bs;
+            let off = m % bs;
+            let mut idxi = bi[birow + blk] * (bs as i32) + off as i32;
+            if idxi < 0 {
+                idxi = 0;
+            }
+            if (idxi as u32) >= seq_kv {
+                idxi = (seq_kv - 1) as i32;
+            }
+            let idx = idxi as usize;
+            let mut acc = F::new(0.0_f32);
+            for dd in 0..d {
+                acc += dout[qflat + dd] * v[kvflat + idx * d + dd];
+            }
+            d_w[qi * n_att + m] = acc;
+            wd_sum += scores[qi * n_att + m] * acc;
+        }
+        for m in 0..n_att {
+            let blk = m / bs;
+            let off = m % bs;
+            let mut idxi = bi[birow + blk] * (bs as i32) + off as i32;
+            if idxi < 0 {
+                idxi = 0;
+            }
+            if (idxi as u32) >= seq_kv {
+                idxi = (seq_kv - 1) as i32;
+            }
+            let idx = idxi as usize;
+            let w = scores[qi * n_att + m];
+            let dsc = w * (d_w[qi * n_att + m] - wd_sum);
+            for dd in 0..d {
+                dq[qflat + dd] =
+                    dq[qflat + dd] + dsc * k[kvflat + idx * d + dd] * F::cast_from(scale);
+                dk[kvflat + idx * d + dd].fetch_add(dsc * q[qflat + dd] * F::cast_from(scale));
+                dv[kvflat + idx * d + dd].fetch_add(w * dout[qflat + dd]);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+/// Fused sparse-attention backward on the bare CUDA backend.
+#[allow(clippy::too_many_arguments)]
+pub fn msa_backward_cuda<B: Backend>(
+    q: &Tensor<4>,
+    k: &Tensor<4>,
+    v: &Tensor<4>,
+    block_indices: &Tensor<4, Int>,
+    scale: f64,
+    block_size: usize,
+    n_heads_kv: usize,
+    _n_heads_q: usize,
+    causal: bool,
+    d_out: &Tensor<4>,
+) -> Option<(Tensor<4>, Tensor<4>, Tensor<4>)>
+where
+    burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+{
+    use burn_cubecl::tensor::CubeTensor;
+    let cube = |t: &Tensor<4>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
+        let prim = t.clone().try_into_primitive::<B>().ok()?;
+        let c = (&prim as &dyn Any).downcast_ref::<CubeTensor<cubecl::cuda::CudaRuntime>>()?;
+        Some(c.clone())
+    };
+    let cubei = |t: &Tensor<4, Int>| -> Option<CubeTensor<cubecl::cuda::CudaRuntime>> {
+        let prim = t.clone().try_into_primitive::<B>().ok()?;
+        let c = (&prim as &dyn Any).downcast_ref::<CubeTensor<cubecl::cuda::CudaRuntime>>()?;
+        Some(c.clone())
+    };
+    let q_c = cube(q)?;
+    let k_c = cube(k)?;
+    let v_c = cube(v)?;
+    let bi_c = cubei(block_indices)?;
+    let do_c = cube(d_out)?;
+    let client = q_c.client.clone();
+
+    let [batch, h_q, seq_q, d] = q.dims();
+    let seq_kv = k.dims()[2];
+    let qpkv = h_q / n_heads_kv;
+    let topk = block_indices.dims()[3];
+    let attended = topk * block_size;
+
+    let dq = Tensor::<4>::zeros([batch, h_q, seq_q, d], &q.device());
+    let dk = Tensor::<4>::zeros([batch, n_heads_kv, seq_kv, d], &q.device());
+    let dv = Tensor::<4>::zeros([batch, n_heads_kv, seq_kv, d], &q.device());
+    let dq_c = cube(&dq)?;
+    let dk_c = cube(&dk)?;
+    let dv_c = cube(&dv)?;
+
+    let cube_dim = CubeDim {
+        x: qpkv as u32,
+        y: 1,
+        z: 1,
+    };
+    let cube_count = CubeCount::Static((batch * n_heads_kv) as u32, seq_q as u32, 1);
+    unsafe {
+        msa_backward_kernel::launch_unchecked::<f32, cubecl::cuda::CudaRuntime>(
+            &client,
+            cube_count,
+            cube_dim,
+            BufferArg::from_raw_parts(q_c.handle, batch * h_q * seq_q * d),
+            BufferArg::from_raw_parts(k_c.handle, batch * n_heads_kv * seq_kv * d),
+            BufferArg::from_raw_parts(v_c.handle, batch * n_heads_kv * seq_kv * d),
+            BufferArg::from_raw_parts(bi_c.handle, batch * n_heads_kv * seq_q * topk),
+            BufferArg::from_raw_parts(do_c.handle, batch * h_q * seq_q * d),
+            BufferArg::from_raw_parts(dq_c.handle, batch * h_q * seq_q * d),
+            BufferArg::from_raw_parts(dk_c.handle, batch * n_heads_kv * seq_kv * d),
+            BufferArg::from_raw_parts(dv_c.handle, batch * n_heads_kv * seq_kv * d),
+            (1.0 / scale) as f32,
+            seq_kv as u32,
+            n_heads_kv as u32,
+            qpkv as u32,
+            d as u32,
+            topk as u32,
+            block_size as u32,
+            attended as u32,
+            causal,
+        );
+    }
+    Some((dq, dk, dv))
+}
+
 /// Launch the fused sparse attention on CUDA. Returns `None` when `B` is not
 /// the bare CUDA `CubeBackend`.
 #[allow(clippy::too_many_arguments)]
@@ -201,6 +407,7 @@ mod tests {
     use super::*;
     use crate::attention::sparse_attn_batched_gqa;
     use burn::tensor::{Device, Distribution, Tensor, TensorData};
+    use burn_cubecl::CubeBackend;
     type Cuda = CubeBackend<cubecl::cuda::CudaRuntime>;
 
     #[test]
