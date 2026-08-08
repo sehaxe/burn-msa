@@ -1,4 +1,3 @@
-use burn::backend::Backend;
 use burn::tensor::Tensor;
 
 #[derive(Clone, Debug)]

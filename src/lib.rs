@@ -1,6 +1,8 @@
 pub const NEG_INF_SAFE: f32 = -1e4;
 
 pub mod attention;
+#[cfg(all(feature = "cuda", feature = "autodiff"))]
+pub mod autodiff;
 pub mod cache;
 pub mod config;
 pub mod index_branch;

@@ -111,7 +111,7 @@ fn bench_cuda() {
             let bscores =
                 m1.index_branch
                     .compute_block_scores(qi, ki, bs_c, (di_c as f64).sqrt(), false);
-            let _ = burn_msa::TopKSelector::new(tk_c, bs_c, false).select(bscores);
+            let _ = burn_msa::TopKSelector::new(tk_c, bs_c, false).select::<B>(bscores);
         });
 
         // 2. Full sparse
@@ -132,7 +132,7 @@ fn bench_cuda() {
         let bscores = m3
             .index_branch
             .compute_block_scores(qi, ki, bs, (di as f64).sqrt(), false);
-        let bi_pre = burn_msa::TopKSelector::new(tk, bs, false).select(bscores);
+        let bi_pre = burn_msa::TopKSelector::new(tk, bs, false).select::<B>(bscores);
 
         let (qp, kp, vp) = {
             let a = &m3.attention;
@@ -143,9 +143,12 @@ fn bench_cuda() {
             )
         };
         let t_attn = time_it(runs, move || {
-            let _ = m3
-                .attention
-                .forward_sparse(qp.clone(), kp.clone(), vp.clone(), bi_pre.clone());
+            let _ = m3.attention.forward_sparse::<B>(
+                qp.clone(),
+                kp.clone(),
+                vp.clone(),
+                bi_pre.clone(),
+            );
         });
 
         // 4. Dense
@@ -163,7 +166,7 @@ fn bench_cuda() {
         let t_dense = time_it(runs / 2, move || {
             let _ = m4
                 .attention
-                .forward_dense(qp_d.clone(), kp_d.clone(), vp_d.clone());
+                .forward_dense::<B>(qp_d.clone(), kp_d.clone(), vp_d.clone());
         });
 
         let ratio = t_full / t_dense;

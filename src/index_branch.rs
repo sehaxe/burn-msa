@@ -1,7 +1,6 @@
 use burn::module::Module;
-use burn::tensor::Device;
 use burn::nn::{Initializer, Linear, LinearConfig};
-use burn::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::{ops::PadMode, Int, Tensor};
 
 use crate::config::MsaConfig;
@@ -76,8 +75,8 @@ impl IndexBranch {
             k_idx
         };
         let device = q_idx.device();
-        let q_pos = Tensor::<1, Int>::arange(0..seq_q as i64, &device)
-            .reshape::<4, _>([1, 1, seq_q, 1]);
+        let q_pos =
+            Tensor::<1, Int>::arange(0..seq_q as i64, &device).reshape::<4, _>([1, 1, seq_q, 1]);
         let kv_pos = Tensor::<1, Int>::arange(0..padded_kv as i64, &device)
             .reshape::<4, _>([1, 1, 1, padded_kv]);
 
@@ -85,18 +84,30 @@ impl IndexBranch {
         for start in (0..n_blocks).step_by(CHUNK) {
             let end = (start + CHUNK).min(n_blocks);
             let c = end - start;
-            let k_chunk = k_pad
+            let k_chunk = k_pad.clone().slice([
+                0..batch,
+                0..h_kv,
+                start * block_size..end * block_size,
+                0..d_idx,
+            ]);
+            let mut sc = q_idx
                 .clone()
-                .slice([0..batch, 0..h_kv, start * block_size..end * block_size, 0..d_idx]);
-            let mut sc = q_idx.clone().matmul(k_chunk.swap_dims(2, 3)).div_scalar(scale);
+                .matmul(k_chunk.swap_dims(2, 3))
+                .div_scalar(scale);
 
             // causal mask: kv_pos > q_pos -> -1e4 (only for real tokens)
             if causal && seq_q > 1 && seq_kv > 1 {
                 let q_pos_c = q_pos.clone();
-                let kv_pos_c = kv_pos
-                    .clone()
-                    .slice([0..1, 0..1, 0..1, start * block_size..end * block_size]);
-                sc = sc.add(kv_pos_c.greater(q_pos_c).float().mul_scalar(crate::NEG_INF_SAFE));
+                let kv_pos_c =
+                    kv_pos
+                        .clone()
+                        .slice([0..1, 0..1, 0..1, start * block_size..end * block_size]);
+                sc = sc.add(
+                    kv_pos_c
+                        .greater(q_pos_c)
+                        .float()
+                        .mul_scalar(crate::NEG_INF_SAFE),
+                );
             }
             // padding: tokens >= seq_kv -> -inf (ignored by the block max)
             if padded_kv > seq_kv {
@@ -105,7 +116,9 @@ impl IndexBranch {
                     .slice([0..1, 0..1, 0..1, start * block_size..end * block_size])
                     .lower_equal_elem((seq_kv - 1) as i64)
                     .float();
-                sc = sc.mul(invalid.clone()).add(invalid.neg().add_scalar(1.0).mul_scalar(f32::NEG_INFINITY));
+                sc = sc
+                    .mul(invalid.clone())
+                    .add(invalid.neg().add_scalar(1.0).mul_scalar(f32::NEG_INFINITY));
             }
             out_chunks.push(
                 sc.reshape::<5, _>([batch, h_kv, seq_q, c, block_size])

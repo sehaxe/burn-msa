@@ -1,7 +1,7 @@
+use burn::backend::Backend;
 use burn::module::Module;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::tensor::activation;
-use burn::backend::Backend;
 use burn::tensor::{Device, Int, Tensor};
 
 use crate::config::MsaConfig;
@@ -51,8 +51,12 @@ impl SparseAttention {
         k: Tensor<3>,
         v: Tensor<3>,
         block_indices: Tensor<4, Int>,
-    ) -> Tensor<3> {
-        self.forward_sparse_with_weights::<B>(q, k, v, block_indices).0
+    ) -> Tensor<3>
+    where
+        burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+    {
+        self.forward_sparse_with_weights::<B>(q, k, v, block_indices)
+            .0
     }
 
     pub fn forward_sparse_with_weights<B: Backend>(
@@ -61,11 +65,15 @@ impl SparseAttention {
         k: Tensor<3>,
         v: Tensor<3>,
         block_indices: Tensor<4, Int>,
-    ) -> (Tensor<3>, Tensor<4>) {
+    ) -> (Tensor<3>, Tensor<4>)
+    where
+        burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+    {
         let (out_4d, block_attn) = {
-            #[cfg(feature = "cuda")]
+            #[cfg(all(feature = "cuda", feature = "autodiff"))]
             {
-                if let Some(res) = crate::sparse_kernel::sparse_attn_cuda(
+                type CudaBare = burn_cubecl::CubeBackend<cubecl::cuda::CudaRuntime>;
+                if let Some(res) = crate::autodiff::sparse_attn_autodiff::<CudaBare>(
                     Self::to_4d(q.clone(), self.cfg.n_heads_q, self.cfg.d_head),
                     Self::to_4d(k.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
                     Self::to_4d(v.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
@@ -78,17 +86,31 @@ impl SparseAttention {
                 ) {
                     res
                 } else {
-                    sparse_attn_batched_gqa(
-                        Self::to_4d(q, self.cfg.n_heads_q, self.cfg.d_head),
-                        Self::to_4d(k, self.cfg.n_heads_kv, self.cfg.d_head),
-                        Self::to_4d(v, self.cfg.n_heads_kv, self.cfg.d_head),
-                        block_indices,
+                    if let Some(res) = crate::sparse_kernel::sparse_attn_cuda::<B>(
+                        Self::to_4d(q.clone(), self.cfg.n_heads_q, self.cfg.d_head),
+                        Self::to_4d(k.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
+                        Self::to_4d(v.clone(), self.cfg.n_heads_kv, self.cfg.d_head),
+                        block_indices.clone(),
                         (self.cfg.d_head as f64).sqrt(),
                         self.cfg.block_size,
                         self.cfg.n_heads_kv,
                         self.cfg.n_heads_q,
                         self.cfg.causal,
-                    )
+                    ) {
+                        res
+                    } else {
+                        sparse_attn_batched_gqa(
+                            Self::to_4d(q, self.cfg.n_heads_q, self.cfg.d_head),
+                            Self::to_4d(k, self.cfg.n_heads_kv, self.cfg.d_head),
+                            Self::to_4d(v, self.cfg.n_heads_kv, self.cfg.d_head),
+                            block_indices,
+                            (self.cfg.d_head as f64).sqrt(),
+                            self.cfg.block_size,
+                            self.cfg.n_heads_kv,
+                            self.cfg.n_heads_q,
+                            self.cfg.causal,
+                        )
+                    }
                 }
             }
             #[cfg(not(feature = "cuda"))]
@@ -155,12 +177,7 @@ impl SparseAttention {
     }
 }
 
-fn causal_mask_4d(
-    scores: Tensor<4>,
-    seq_q: usize,
-    seq_kv: usize,
-    causal: bool,
-) -> Tensor<4> {
+fn causal_mask_4d(scores: Tensor<4>, seq_q: usize, seq_kv: usize, causal: bool) -> Tensor<4> {
     if !causal || seq_q <= 1 {
         return scores;
     }
@@ -310,9 +327,9 @@ pub fn softmax<const D: usize>(t: Tensor<D>, dim: usize) -> Tensor<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burn::tensor::Device;
     use burn::tensor::{Distribution, TensorData};
     use burn_ndarray::NdArray;
-use burn::tensor::Device;
 
     fn device() -> Device {
         Device::default()

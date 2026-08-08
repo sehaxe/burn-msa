@@ -1,5 +1,5 @@
 use burn::backend::Backend;
-use burn::tensor::{Device,Int, Tensor};
+use burn::tensor::{Int, Tensor};
 
 /// Indices of the `k` largest elements along `dim` of a 3D tensor.
 ///
@@ -9,11 +9,7 @@ use burn::tensor::{Device,Int, Tensor};
 /// poisoning the CUDA context (subsequent kernels fail with
 /// CUDA_ERROR_ILLEGAL_ADDRESS). Host backends (ndarray) keep `topk_with_indices`
 /// since they implement no `argtopk`.
-fn argtopk3(
-    x: Tensor<3>,
-    k: usize,
-    dim: usize,
-) -> Tensor<3, Int> {
+fn argtopk3(x: Tensor<3>, k: usize, dim: usize) -> Tensor<3, Int> {
     x.argtopk(k, dim)
 }
 

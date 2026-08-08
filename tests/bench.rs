@@ -59,6 +59,7 @@ fn bench_cuda() {
 fn run_backend<B: burn::backend::Backend>(label: &str)
 where
     B::Device: Clone + Default,
+    burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
 {
     let dev = Device::default();
     println!("\n{:=^80}", "");
@@ -482,9 +483,9 @@ where
             )
         };
         let t_attn = time_it(runs, move || {
-            let _ = m
-                .attention
-                .forward_sparse::<B>(qp.clone(), kp.clone(), vp.clone(), idx.clone());
+            let _ =
+                m.attention
+                    .forward_sparse::<B>(qp.clone(), kp.clone(), vp.clone(), idx.clone());
         });
         println!(
             "  kv={:<6} total={:.1}us  attn={:.1}us ({:.0}%)  index={:.1}us ({:.0}%)",

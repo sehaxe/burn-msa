@@ -1,6 +1,6 @@
+use burn::backend::Backend;
 use burn::module::Module;
 use burn::tensor::Device;
-use burn::backend::Backend;
 use burn::tensor::Tensor;
 use burn_rope::RotaryEmbedding;
 
@@ -46,7 +46,10 @@ impl MsaModule {
         }
     }
 
-    pub fn forward<B: Backend>(&self, x: Tensor<3>) -> MsaOutput {
+    pub fn forward<B: Backend>(&self, x: Tensor<3>) -> MsaOutput
+    where
+        burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+    {
         self.forward_cross::<B>(x.clone(), x)
     }
 
@@ -54,7 +57,10 @@ impl MsaModule {
         &self,
         hidden_states: Tensor<3>,
         kv_states: Tensor<3>,
-    ) -> MsaOutput {
+    ) -> MsaOutput
+    where
+        burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+    {
         let (output, kl_loss) = self.forward_internal::<B>(hidden_states, kv_states);
         MsaOutput {
             output,
@@ -70,7 +76,10 @@ impl MsaModule {
         &self,
         hidden_states: Tensor<3>,
         kv_states: Tensor<3>,
-    ) -> (Tensor<3>, Tensor<1>) {
+    ) -> (Tensor<3>, Tensor<1>)
+    where
+        burn::tensor::DispatchTensor: burn::backend::DispatchKindConversion<B>,
+    {
         let cfg = &self.cfg;
 
         let idx_input = if cfg.gradient_detach {
@@ -101,8 +110,8 @@ impl MsaModule {
         let (q, k) = if let Some(rope) = &self.rope {
             let cos = rope.cos.clone();
             let sin = rope.sin.clone();
-            let q = burn_rope::apply_rope_3d(q, cos.clone(), sin.clone(), cfg.n_heads_q);
-            let k = burn_rope::apply_rope_3d(k, cos, sin, cfg.n_heads_kv);
+            let q = burn_rope::apply_rope_3d::<B>(q, cos.clone(), sin.clone(), cfg.n_heads_q);
+            let k = burn_rope::apply_rope_3d::<B>(k, cos, sin, cfg.n_heads_kv);
             (q, k)
         } else {
             (q, k)
