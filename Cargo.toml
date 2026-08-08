@@ -27,6 +27,7 @@ burn-autodiff = { version = "0.22.0-pre.1", default-features = false, features =
 burn-cuda = { version = "0.22.0-pre.1", optional = true, default-features = false }
 burn-cubecl = { version = "0.22.0-pre.1", optional = true, default-features = false }
 cubecl = { version = "0.11.0-pre.1", optional = true, default-features = false, features = ["std"] }
+futures-lite = "2.0"
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]

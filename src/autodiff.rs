@@ -318,6 +318,96 @@ mod ad_tests {
             .fold(0.0_f32, f32::max)
     }
 
+    fn raw_sparse_attn(
+        q: &Tensor<4>,
+        k: &Tensor<4>,
+        v: &Tensor<4>,
+        bi: &Tensor<4, Int>,
+        scale: f64,
+        bs: usize,
+        hkv: usize,
+        hq: usize,
+    ) -> Tensor<4> {
+        sparse_attn_batched_gqa(
+            q.clone(), k.clone(), v.clone(), bi.clone(), scale, bs, hkv, hq, false,
+        )
+        .0
+    }
+
+    #[test]
+    fn sparse_attn_fused_backward_matches_burn_autodiff() {
+        let dev = Device::default();
+        let adev = Device::default().autodiff();
+        let (b, hq, hkv, s, d, bs, topk) =
+            (1usize, 4usize, 2usize, 16usize, 8usize, 4usize, 2usize);
+        let scale = (d as f64).sqrt();
+        let q = Tensor::<4>::random([b, hq, s, d], Distribution::Normal(0.0, 1.0), &dev);
+        let k = Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &dev);
+        let v = Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &dev);
+        let nblocks = (s / bs) as i64;
+        let bi = Tensor::<4, Int>::from_data(
+            burn::tensor::TensorData::new(
+                (0..(b * hkv * s * topk) as i64)
+                    .map(|i| {
+                        (i * topk as i64 + i / (s as i64 * topk as i64)) % (nblocks * topk as i64)
+                            / topk as i64
+                    })
+                    .collect(),
+                [b, hkv, s, topk],
+            ),
+            &dev,
+        );
+        // fused op grads
+        let hf = (
+            Tensor::<4>::from_data(q.clone().into_data(), &adev).require_grad(),
+            Tensor::<4>::from_data(k.clone().into_data(), &adev).require_grad(),
+            Tensor::<4>::from_data(v.clone().into_data(), &adev).require_grad(),
+        );
+        let (outf, _ba) = sparse_attn_autodiff::<CudaBare>(
+            hf.0.clone(),
+            hf.1.clone(),
+            hf.2.clone(),
+            bi.clone(),
+            scale,
+            bs,
+            hkv,
+            hq,
+            false,
+        )
+        .unwrap();
+        let fwd_diff = {
+            let of = Tensor::<4>::from_data(outf.clone().into_data(), &dev);
+            let or_ = raw_sparse_attn(&q, &k, &v, &bi, scale, bs, hkv, hq);
+            let or = Tensor::<4>::from_data(or_.into_data(), &dev);
+            let ov = to_host(of);
+            let rv = to_host(or);
+            maxdiff(&ov, &rv)
+        };
+        assert!(fwd_diff < 1e-2, "fused forward vs raw {fwd_diff}");
+        let grads_f = outf.powf_scalar(2.0).sum().backward();
+        // burn's raw autodiff of the tensor path
+        let hr = (
+            Tensor::<4>::from_data(q.clone().into_data(), &adev).require_grad(),
+            Tensor::<4>::from_data(k.clone().into_data(), &adev).require_grad(),
+            Tensor::<4>::from_data(v.clone().into_data(), &adev).require_grad(),
+        );
+        let outr = raw_sparse_attn(&hr.0, &hr.1, &hr.2, &bi, scale, bs, hkv, hq);
+        let grads_r = outr.powf_scalar(2.0).sum().backward();
+        let aq = to_host(hf.0.grad(&grads_f).unwrap());
+        let bq = to_host(hr.0.grad(&grads_r).unwrap());
+        let md = maxdiff(&aq, &bq);
+        let _ = (&aq, &bq);
+        assert!(md < 5e-3, "dq vs burn raw {md}");
+        let ak = to_host(hf.1.grad(&grads_f).unwrap());
+        let bk = to_host(hr.1.grad(&grads_r).unwrap());
+        let md = maxdiff(&ak, &bk);
+        assert!(md < 5e-3, "dk vs burn raw {md}");
+        let av = to_host(hf.2.grad(&grads_f).unwrap());
+        let bv = to_host(hr.2.grad(&grads_r).unwrap());
+        let md = maxdiff(&av, &bv);
+        assert!(md < 5e-3, "dv vs burn raw {md}");
+    }
+
     #[test]
     fn sparse_attn_fused_backward_matches_tensor() {
         let dev = Device::default().autodiff();

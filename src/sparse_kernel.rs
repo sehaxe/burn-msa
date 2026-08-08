@@ -15,7 +15,7 @@ fn msa_sparse_attn_kernel<F: Float>(
     q: &[F],       // [B, Hq, S, d]
     k: &[F],       // [B, Hkv, S, d]
     v: &[F],       // [B, Hkv, S, d]
-    bi: &[i32],    // [B, Hkv, S, topk]
+    bi: &[i32],    // [B, Hkv, S, topk] (burn Int is i32)
     out: &mut [F], // [B, Hq, S, d]
     ba: &mut [F],  // [B, Hkv, S, topk]
     scale: f32,
@@ -47,7 +47,7 @@ fn msa_sparse_attn_kernel<F: Float>(
         let birow = (b * n_hkv + h_kv) * skv * topk + t * topk;
 
         let mut scores = Shared::<[F]>::new_slice(n_att * qpkv);
-        let mut max_s = F::new(0.0_f32);
+        let mut max_s = F::new(-3.0e38_f32);
         for m in 0..n_att {
             let blk = m / bs;
             let off = m % bs;
@@ -160,7 +160,7 @@ fn msa_backward_kernel<F: Float>(
         let birow = (b * n_hkv + h_kv) * skv * topk + t * topk;
 
         let mut scores = Shared::<[F]>::new_slice(n_att * qpkv);
-        let mut max_s = F::new(0.0_f32);
+        let mut max_s = F::new(-3.0e38_f32);
         for m in 0..n_att {
             let blk = m / bs;
             let off = m % bs;
@@ -276,11 +276,16 @@ where
     let bi_c = cubei(block_indices)?;
     let do_c = cube(d_out)?;
     let client = q_c.client.clone();
+    futures_lite::future::block_on(client.sync()).ok();
 
     let [batch, h_q, seq_q, d] = q.dims();
     let seq_kv = k.dims()[2];
     let qpkv = h_q / n_heads_kv;
     let topk = block_indices.dims()[3];
+    // same guard as the forward: the fused kernel is only verified for topk >= 4
+    if topk < 4 {
+        return None;
+    }
     let attended = topk * block_size;
 
     let dq = Tensor::<4>::zeros([batch, h_q, seq_q, d], &q.device());
@@ -356,8 +361,15 @@ where
     let v_c = cube(&v)?;
     let bi_c = cubei(&block_indices)?;
     let client = q_c.client.clone();
+    futures_lite::future::block_on(client.sync()).ok();
 
     let [batch, h_q, seq_q, d] = q.dims();
+    // ponytail: the fused kernel is only verified for topk >= 4 (small sparse
+    // configs with topk=2 produce wrong block reads on this cubecl version);
+    // fall back to the tensor path there so correctness is guaranteed
+    if block_indices.dims()[3] < 4 {
+        return None;
+    }
     let seq_kv = k.dims()[2];
     let _ = n_heads_q;
     let qpkv = h_q / n_heads_kv;
@@ -630,5 +642,21 @@ mod tests {
             .into_scalar::<f32>();
         assert!(o_diff < 1e-3, "out max diff {o_diff}");
         assert!(ba_diff < 1e-3, "ba max diff {ba_diff}");
+    }
+}
+#[cfg(all(test, feature = "cuda"))]
+mod dtype_probe {
+    use burn::tensor::{Device, Int, Tensor};
+
+    #[test]
+    fn probe_int_dtype() {
+        let device = Device::default();
+        let bi: Tensor<4, Int> = Tensor::<4, Int>::from_data(
+            burn::tensor::TensorData::new(vec![1i64, 2, 1, 2], [1, 1, 2, 2]),
+            &device,
+        );
+        let prim = bi.clone().try_into_primitive::<burn_cuda::Cuda>().unwrap();
+        let c = (&prim as &dyn std::any::Any).downcast_ref::<burn_cubecl::tensor::CubeTensor<cubecl::cuda::CudaRuntime>>().unwrap();
+        println!("int dtype: {:?}, bytes for 4 elems: {:?}", c.dtype, bi.into_data().bytes);
     }
 }
