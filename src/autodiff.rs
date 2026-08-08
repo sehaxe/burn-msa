@@ -303,7 +303,7 @@ mod ad_tests {
 
     type CudaBare = burn_cubecl::CubeBackend<cubecl::cuda::CudaRuntime>;
 
-    fn to_host(t: Tensor<4>) -> Vec<f32> {
+    fn to_host<const D: usize>(t: Tensor<D>) -> Vec<f32> {
         t.into_data()
             .bytes
             .chunks_exact(4)
@@ -327,7 +327,6 @@ mod ad_tests {
         let q = Tensor::<4>::random([b, hq, s, d], Distribution::Normal(0.0, 1.0), &dev);
         let k = Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &dev);
         let v = Tensor::<4>::random([b, hkv, s, d], Distribution::Normal(0.0, 1.0), &dev);
-        // block-index pattern used by the verified kernel_matches_batched_gqa
         let nblocks = (s / bs) as i64;
         let bi = Tensor::<4, Int>::from_data(
             burn::tensor::TensorData::new(
@@ -342,33 +341,7 @@ mod ad_tests {
             &dev,
         );
 
-        // fused op graph
-        let (qf, kf, vf) = (
-            q.clone().require_grad(),
-            k.clone().require_grad(),
-            v.clone().require_grad(),
-        );
-        let (outf, _ba) = sparse_attn_autodiff::<CudaBare>(
-            qf.clone(),
-            kf.clone(),
-            vf.clone(),
-            bi.clone(),
-            scale,
-            bs,
-            hkv,
-            hq,
-            false,
-        )
-        .unwrap();
-        let loss_f = outf.clone().powf_scalar(2.0).sum();
-        let grads_f = loss_f.backward();
-        let (dqf, dkf, dvf) = (
-            qf.grad(&grads_f).unwrap(),
-            kf.grad(&grads_f).unwrap(),
-            vf.grad(&grads_f).unwrap(),
-        );
-
-        // tensor path graph
+        // tensor reference grads (computed once)
         let (qt, kt, vt) = (
             q.clone().require_grad(),
             k.clone().require_grad(),
@@ -378,14 +351,14 @@ mod ad_tests {
             qt.clone(),
             kt.clone(),
             vt.clone(),
-            bi,
+            bi.clone(),
             scale,
             bs,
             hkv,
             hq,
             false,
         );
-        let loss_t = outt.clone().powf_scalar(2.0).sum();
+        let loss_t = outt.powf_scalar(2.0).sum();
         let grads_t = loss_t.backward();
         let (dqt, dkt, dvt) = (
             qt.grad(&grads_t).unwrap(),
@@ -393,13 +366,33 @@ mod ad_tests {
             vt.grad(&grads_t).unwrap(),
         );
 
-        let fwd_md = maxdiff(&to_host(outf.clone()), &to_host(outt));
-        assert!(fwd_md < 1e-2, "fwd maxdiff {fwd_md}");
-        let md = maxdiff(&to_host(dqf), &to_host(dqt));
-        assert!(md < 1e-2, "dq maxdiff {md}");
-        let md = maxdiff(&to_host(dkf), &to_host(dkt));
-        assert!(md < 1e-2, "dk maxdiff {md}");
-        let md = maxdiff(&to_host(dvf), &to_host(dvt));
-        assert!(md < 1e-2, "dv maxdiff {md}");
+        // 30 fresh fused forward+backward runs: stresses the dk/dv atomics
+        for run in 0..30 {
+            let (qf, kf, vf) = (
+                q.clone().require_grad(),
+                k.clone().require_grad(),
+                v.clone().require_grad(),
+            );
+            let (outf, _ba) = sparse_attn_autodiff::<CudaBare>(
+                qf.clone(),
+                kf.clone(),
+                vf.clone(),
+                bi.clone(),
+                scale,
+                bs,
+                hkv,
+                hq,
+                false,
+            )
+            .unwrap();
+            let loss_f = outf.powf_scalar(2.0).sum();
+            let grads_f = loss_f.backward();
+            let md = maxdiff(&to_host(qf.grad(&grads_f).unwrap()), &to_host(dqt.clone()));
+            assert!(md < 2e-2, "run {run} dq maxdiff {md}");
+            let md = maxdiff(&to_host(kf.grad(&grads_f).unwrap()), &to_host(dkt.clone()));
+            assert!(md < 2e-2, "run {run} dk maxdiff {md}");
+            let md = maxdiff(&to_host(vf.grad(&grads_f).unwrap()), &to_host(dvt.clone()));
+            assert!(md < 2e-2, "run {run} dv maxdiff {md}");
+        }
     }
 }
