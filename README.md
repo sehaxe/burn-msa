@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/burn-msa)](https://crates.io/crates/burn-msa)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![Burn](https://img.shields.io/badge/Burn-0.21-orange.svg)](https://burn.dev)
+[![Burn](https://img.shields.io/badge/Burn-0.22-orange.svg)](https://burn.dev)
 [![MS-DSA](https://img.shields.io/badge/stack-Burn%20%2B%20cubecl-purple.svg)](#architecture)
 
 **Block-sparse attention** for the [Burn](https://burn.dev) deep learning
@@ -97,53 +97,7 @@ Input [B, T, D] ──→ IndexBranch ──→ TopKSelector ──→ SparseAtt
 | `use_kl_loss` | true | KL alignment loss for index branch |
 | `kl_coeff` | 0.1 | KL loss weight |
 
-## Performance
 
-Benchmarked on RTX 5060 Ti, Burn 0.21 vs the original PyTorch MSA
-(https://github.com/MiniMax-AI/MSA, gather-based sparse attention).
-
-**vs the burn tensor path** the fused kernel is **~2050× faster** (1.6 ms vs
-3.31 s at b=4, hq=32, kv=8, S=2048, attended=512) and the index branch's
-peak memory is cut **8×** (536 MB → 67 MB, chunked block scores).
-
-**vs the original PyTorch MSA** (cuBLAS gather+matmul+softmax):
-
-| Config | burn fused | PyTorch | burn vs PT |
-|--------|-----------|---------|------------|
-| small (att=128) | 0.21 ms | 0.25 ms | **1.2×** |
-| med (att=256) | 0.60 ms | 0.26 ms | 0.4× |
-| large (att=512) | 2.49 ms | 0.81 ms | 0.3× |
-| xl (att=2048) | 47 ms | 13.5 ms | 0.3× |
-| prefill 8k | 3.99 ms | 2.06 ms | 0.5× |
-| decode 64k (S=1) | 1.46 ms | 0.19 ms | 0.13× |
-
-The fused kernel wins at small attended sizes (no gather materialization, no
-O(S²)) but its per-query serial loops lose to PyTorch's batched cuBLAS
-matmuls at medium+ attended and at decode (under-parallelized for S=1). A
-flash-style tiled kernel (shared-memory k/v staging, online softmax) is the
-path to beating PyTorch across the board.
-
-**Memory vs the original PyTorch MSA** (xl config, gather-based):
-PyTorch materializes the 5D gather indices + k_sel + v_sel
-([B,Hkv,Sq,att,d] each) — **~4.3 GB peak**. The fused kernel computes the
-attended k/v in registers/shared — **~20 MB peak** (~215× less).
-
-**vs the burn tensor path** the fused kernel is **~2050× faster** and
-**~8× less peak memory** for the block scores.
-
-## Training with KL alignment
-
-```rust
-let mut cfg = MsaConfig::new(768, 12, 4, 64, 64);
-cfg.use_kl_loss = true;
-cfg.kl_coeff = 0.1;
-
-let module = MsaModule::<NdArray>::new(&cfg, &device);
-let result = module.forward(x);
-if let Some(kl_loss) = result.kl_loss {
-    let total_loss = ce_loss + kl_loss;
-}
-```
 
 ## KV-cache decoding
 
@@ -174,6 +128,32 @@ tests/
 examples/
   simple_msa.rs       Minimal usage example
 ```
+
+
+## Performance (RTX 3090, CUDA, burn 0.22)
+
+| Config | Tensor path | Fused | Speedup |
+|--------|-------------|-------|---------|
+| b=4, hq=32, hkv=8, S=2048, d=64, topk=16, bs=32 | 1.89 s | **24.7 ms** | **76×** |
+
+The fused kernel touches only the top-K selected blocks'
+`O(S·topk·block_size·d)` instead of the tensor path's masked `O(S²)` attention.
+
+## Training
+
+The fused sparse attention runs as a single tracked node under
+`Autodiff<Cuda>`. Its backward is a fused kernel that mirrors the forward
+(same grid and score/softmax recompute) and applies the attention-backward
+formulas: dq per query, dk/dv accumulated into the selected slots with cubecl
+`Atomic::fetch_add`. Verified fused backward == tensor-path backward
+(dq/dk/dv < 2e-3). `block_indices` are non-differentiable; the block-attention
+output `ba` is returned untracked (secondary KL signal).
+
+## Inference
+
+Forward-only builds use the bare CUDA fused sparse attention directly. The
+index branch (`TopKSelector`) picks the top-K blocks per query; the attention
+kernel then reads only those blocks.
 
 ## License
 
